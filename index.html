@@ -96,6 +96,9 @@ h2{font-size:18px;margin:0 0 6px}
 /* ---------- 小工具 ---------- */
 var $ = function (s, r) { return (r || document).querySelector(s); };
 var $$ = function (s, r) { return [].slice.call((r || document).querySelectorAll(s)); };
+/* 選單裡的名稱一律依筆畫由少到多。回傳新陣列，不動原本的順序（B.vendors 的順序會影響認廠商） */
+var STROKE = new Intl.Collator('zh-Hant-TW-u-co-stroke', { numeric: true }).compare;
+function byName(a, key) { return a.slice().sort(function (x, y) { return key ? STROKE(x[key], y[key]) : STROKE(x, y); }); }
 function esc(s) { return String(s === undefined || s === null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
 function money(n) { return n === '' || n === undefined ? '－' : Number(n).toLocaleString('en-US'); }
 function toast(t) { var e = $('#toast'); e.textContent = t; e.hidden = false; clearTimeout(toast.t); toast.t = setTimeout(function () { e.hidden = true; }, 3200); }
@@ -332,7 +335,7 @@ function login() {
   /* 名單由後端給（這個網頁是公開的，不能寫姓名）。先用上次的，再背景更新 */
   function fill(a) {
     var cur = sel.value || ls(NAME);
-    sel.innerHTML = '<option value="">' + (a.length ? '請選擇' : '讀取中…') + '</option>' + a.map(function (n) { return '<option' + (n === cur ? ' selected' : '') + '>' + esc(n) + '</option>'; }).join('');
+    sel.innerHTML = '<option value="">' + (a.length ? '請選擇' : '讀取中…') + '</option>' + byName(a).map(function (n) { return '<option' + (n === cur ? ' selected' : '') + '>' + esc(n) + '</option>'; }).join('');
     tick();
   }
   var old = []; try { old = JSON.parse(ls(NAMES) || '[]'); } catch (e) {}
@@ -377,7 +380,7 @@ function start() {
     go('shoot');
   });
 }
-function fillCases() { $('#cases').innerHTML = B.cases.map(function (c) { return '<option value="' + esc(c) + '">'; }).join(''); }
+function fillCases() { $('#cases').innerHTML = byName(B.cases).map(function (c) { return '<option value="' + esc(c) + '">'; }).join(''); }
 function go(t) {
   tab = t; $$('#nav button').forEach(function (x) { x.classList.toggle('on', x.dataset.t === t); });
   window.scrollTo(0, 0);
@@ -459,7 +462,7 @@ function paint(c) { var o = $('#c' + c.key); if (o) o.replaceWith(cardEl(c)); }
 /* 欄位：待存卡片和修改畫面共用 */
 function fields(v, type) {
   var known = B.vendors.some(function (x) { return x.name === v.vendor; }), a = B.me.admin, bill = type === '請款單';
-  return '<label class="f">廠商<select name="vendor"><option value="">請選廠商</option>' + B.vendors.map(function (x) {
+  return '<label class="f">廠商<select name="vendor"><option value="">請選廠商</option>' + byName(B.vendors, 'name').map(function (x) {
       return '<option' + (x.name === v.vendor ? ' selected' : '') + '>' + esc(x.name) + '</option>'; }).join('') +
       (v.vendor && !known ? '<option selected>' + esc(v.vendor) + '</option>' : '') + '<option value="+">＋ 新廠商…</option></select></label>' +
     '<div class="two"><label class="f">' + (bill ? '請款單號' : '單號') + '<input name="no" autocapitalize="characters" value="' + esc(v.no) + '"></label>' +
@@ -582,7 +585,7 @@ function listView(type) {
   if (!B.me.admin) sts = ['待請款', '已對帳'];
   $('#ttl').textContent = type === '請款單' ? '請款對帳' : '查詢出貨單';
   $('#app').innerHTML = '<div class="card"><input name="q" type="search" placeholder="搜尋單號、案名、廠商、備註" aria-label="搜尋" value="' + esc(f.q) + '"><div class="two">' +
-    '<label class="f">廠商<select name="vendor"><option value="">全部</option>' + B.vendors.map(function (v) { return '<option' + (v.name === f.vendor ? ' selected' : '') + '>' + esc(v.name) + '</option>'; }).join('') + '</select></label>' +
+    '<label class="f">廠商<select name="vendor"><option value="">全部</option>' + byName(B.vendors, 'name').map(function (v) { return '<option' + (v.name === f.vendor ? ' selected' : '') + '>' + esc(v.name) + '</option>'; }).join('') + '</select></label>' +
     '<label class="f">狀態<select name="status"><option value="">全部</option>' + sts.map(function (s) { return '<option' + (s === f.status ? ' selected' : '') + '>' + s + '</option>'; }).join('') + '</select></label></div>' +
     (type === '請款單' ? '<div class="two">' : '') + '<label class="f">月份<input name="month" type="month" value="' + esc(f.month) + '"></label>' +
     (type === '請款單' ? '<label class="f">付款<select name="paid"><option value="">全部</option>' + ['未付款', '已付款'].map(function (s) { return '<option' + (s === f.paid ? ' selected' : '') + '>' + s + '</option>'; }).join('') + '</select></label></div>' : '') + '</div><div id="rows"></div>';
@@ -686,7 +689,7 @@ function useView(who) {
     if (tab !== 'use') return;
     $('#app').innerHTML = r.locked.map(function (x) {
         return '<div class="card"><b>' + esc(x.name) + '</b>　' + (x.dead ? '帳號已鎖住' : '鎖 10 分鐘中') + '<div class="acts"><button class="pri" data-un="' + esc(x.name) + '">解除鎖定</button></div></div>'; }).join('') +
-      '<div class="card"><label class="f">使用者<select id="uw"><option value="">全部</option>' + r.names.map(function (n) { return '<option' + (n === who ? ' selected' : '') + '>' + esc(n) + '</option>'; }).join('') + '</select></label>' +
+      '<div class="card"><label class="f">使用者<select id="uw"><option value="">全部</option>' + byName(r.names).map(function (n) { return '<option' + (n === who ? ' selected' : '') + '>' + esc(n) + '</option>'; }).join('') + '</select></label>' +
       (r.rows.map(function (x) {
         return '<div class="use"><div><b>' + esc(x.name) + '</b>　<span' + (/^(失敗|鎖)/.test(x.act) ? ' style="color:var(--bad)"' : '') + '>' + esc(x.act) + '</span>　' + esc(x.item) + '</div><small>' + esc(x.at.slice(0, 16)) + (x.dev ? '　' + esc(x.dev) : '') + '</small></div>'; }).join('') || '<p class="empty">還沒有紀錄</p>') +
       '<p class="empty">最近 ' + r.rows.length + ' 筆，完整紀錄在試算表「使用紀錄」</p></div>';
