@@ -182,15 +182,15 @@ function clearUp(c) {
 }
 function findUp(im) {              // → { rot, sure, text }
   return getWorker().then(function (w) {
-    var tall = im.naturalHeight > im.naturalWidth, best = { rot: 0, n: 0, text: '' }, next = 0;
+    var tall = im.naturalHeight > im.naturalWidth, best = { rot: 0, n: 0, text: '', raw: '' }, next = 0;
     var order = tall ? [90, 270, 0, 180] : [0, 180, 90, 270];      // 單據幾乎都是橫的，先試比較可能的方向
     var base = clearUp(draw(im, 1600, 0));
     function step(i) {
-      if (i === order.length) return { rot: best.rot, sure: best.n >= 2 && best.n > next, text: best.text };
+      if (i === order.length) return { rot: best.rot, sure: best.n >= 2 && best.n > next, text: best.text, raw: best.raw };
       return w.recognize(draw(base, 1600, order[i])).then(function (r) {
         var t = r.data.text.replace(/\s+/g, ''), n = WORDS.filter(function (k) { return t.indexOf(k) >= 0; }).length;
-        if (n > best.n) { next = best.n; best = { rot: order[i], n: n, text: t }; } else next = Math.max(next, n);
-        return n >= 3 ? { rot: order[i], sure: true, text: t } : step(i + 1);      // 方向錯時最多讀到 1 個，3 個就確定
+        if (n > best.n) { next = best.n; best = { rot: order[i], n: n, text: t, raw: r.data.text }; } else next = Math.max(next, n);
+        return n >= 3 ? { rot: order[i], sure: true, text: t, raw: r.data.text } : step(i + 1);      // 方向錯時最多讀到 1 個，3 個就確定
       });
     }
     return step(0);
@@ -210,6 +210,29 @@ function guess(text) {             // 認廠商；單號只當建議，因為偶
   } catch (e) { /* 格式寫錯就不建議 */ } }
   return { vendor: top, no: no };
 }
+
+/* 讀單據日期：西元（2026/12/28）、民國（115年12月28日），「日期」後面也接受不分隔的 1151228。
+   只收最近一年內、不晚於今天的，擋掉讀錯的數字。回傳 { date: 有把握的那個或空白, all: 全部候選 } */
+function readDates(raw, today) {
+  var got = {}, min = (+today.slice(0, 4) - 1) + today.slice(4);
+  function add(y, m, d, before) {
+    y = +y < 1911 ? +y + 1911 : +y; m = +m; d = +d;
+    var t = new Date(Date.UTC(y, m - 1, d)); if (t.getUTCMonth() !== m - 1 || t.getUTCDate() !== d) return;
+    var s = t.toISOString().slice(0, 10); if (s > today || s < min) return;
+    var c = before.replace(/\s/g, '').slice(-8);
+    var p = /列印|印表|製表|訂單|訂購|訂貨|預交|到期|有效|報價/.test(c) ? 0 : /(日期|出貨日|送貨日|銷貨日|交貨日)[^\d]*$/.test(c) ? 2 : 1;
+    got[s] = Math.max(p, s in got ? got[s] : 0);
+  }
+  [raw, raw.replace(/[^\S\n]/g, '')].forEach(function (t) {      // 第二輪去掉空白，處理字被拆開的情況
+    var m, re = /(^|[^\d])(20\d\d|1\d\d)[ ]*[\/\-.年][ ]*(\d{1,2})[ ]*[\/\-.月][ ]*(\d{1,2})(?!\d)/g;
+    while ((m = re.exec(t))) add(m[2], m[3], m[4], t.slice(0, m.index + m[1].length));
+    re = /日期[:：\s]*(20\d\d|1\d\d)(\d\d)(\d\d)(?!\d)/g;
+    while ((m = re.exec(t))) add(m[1], m[2], m[3], t.slice(0, m.index) + '日期');
+  });
+  var all = Object.keys(got).sort(function (a, b) { return got[b] - got[a] || (a < b ? 1 : -1); });
+  return { date: all.length && got[all[0]] > 0 && (all.length === 1 || got[all[0]] > got[all[1]]) ? all[0] : '', all: all };
+}
+/* 讀日期結束 */
 
 /* ---------- 登入與外框 ---------- */
 var B = null, tab = 'shoot';
@@ -269,7 +292,7 @@ $('#cam').onchange = $('#alb').onchange = function () { addFiles([].slice.call(t
 
 function newCard(type) {
   return { key: ++seq, uid: Date.now().toString(36) + Math.random().toString(36).slice(2, 10), type: type, pics: [], touched: {},
-    v: { vendor: '', no: '', date: B.today, cas: '', note: '', hasAmt: type === '請款單', amount: '', tax: '', month: '' }, sug: '', err: '', dup: null };
+    v: { vendor: '', no: '', date: '', cas: '', note: '', hasAmt: type === '請款單', amount: '', tax: '', month: '' }, sug: '', dates: [], err: '', dup: null };
 }
 function addFiles(files, card) {
   if (!files.length) return;
@@ -294,6 +317,9 @@ function prepare(c, p) {
     var g = guess(r.text);
     if (g.vendor && !c.v.vendor && !c.touched.vendor) { setVendor(c, g.vendor.name); c.auto = true; }
     if (g.no && !c.v.no) c.sug = g.no;
+    var dt = readDates(r.raw || '', B.today);
+    dt.all.forEach(function (s) { if (c.dates.indexOf(s) < 0) c.dates.push(s); });
+    if (dt.date && !c.v.date && !c.touched.date) { c.v.date = dt.date; c.autoDate = true; }
     return p.rot ? render(p, im) : null;
   }).catch(function (e) { p.state = p.blob ? 'unsure' : 'bad'; p.err = e.message; }).then(function () { paint(c); });
 }
@@ -351,6 +377,10 @@ function cardEl(c) {
     (wait ? '<div class="msg">正在自動轉正、辨認廠商… 可以先填資料</div>' : '') +
     (unsure ? '<div class="msg warn">看不出方向，請確認照片是正的</div>' : '') +
     (c.auto ? '<div class="msg">自動認出廠商：' + esc(c.v.vendor) + '，請看一下對不對</div>' : '') +
+    (wait ? '' : c.autoDate ? '<div class="msg">從單據讀到日期：' + esc(c.v.date) + '，請看一下對不對</div>' :
+      !c.v.date ? '<div class="msg warn">' + (c.dates.length ? '單據日期不確定是哪一個，請選或自己填' : '沒讀到單據日期，請照單據填') + '</div>' : '') +
+    (!wait && (c.autoDate || !c.v.date) ? '<div class="tools">' + c.dates.filter(function (s) { return s !== c.v.date; }).map(function (s) {
+      return '<button data-date="' + s + '">改用 ' + s + '</button>'; }).join('') + '</div>' : '') +
     fields(c.v, c.type) +
     (c.sug && !c.v.no ? '<div class="msg">讀到單號 <b>' + esc(c.sug) + '</b>，可能有錯字<div class="tools"><button data-sug>核對無誤，帶入</button></div></div>' : '') +
     (c.dup ? '<div class="msg warn">這個單號 ' + esc(c.dup.date) + ' 已由' + esc(c.dup.by) + '登記過。如果是同一張單的另一聯，把照片補進去就好。' +
@@ -361,6 +391,7 @@ function cardEl(c) {
     c.touched[k] = true;
     if (k === 'vendor') { c.auto = false; setVendor(c, c.v.vendor); redraw = true; }
     if (k === 'no') c.dup = null;
+    if (k === 'date') c.autoDate = false;
     if (redraw) paint(c);
   });
   $$('img', d).forEach(function (im) { im.onclick = function () { zoom(im.src); }; });
@@ -371,6 +402,7 @@ function cardEl(c) {
   $$('[data-x]', d).forEach(function (b) { b.onclick = function () { c.pics.splice(+b.dataset.x, 1); paint(c); }; });
   var on = function (s, f) { var e = $(s, d); if (e) e.onclick = f; };
   on('[data-sug]', function () { c.v.no = c.sug; c.sug = ''; paint(c); });
+  $$('[data-date]', d).forEach(function (b) { b.onclick = function () { c.v.date = b.dataset.date; c.touched.date = true; c.autoDate = false; paint(c); }; });
   on('[data-del]', function () { if (confirm('這張不存了？')) drop(c); });
   on('[data-page]', function () { pick('#alb', c); });
   on('[data-save]', function () { saveCard(c); });
@@ -394,6 +426,7 @@ function saveCard(c, force, mergeId) {
   if (c.saving) return;
   if (!c.v.vendor) { c.err = '請選廠商'; return paint(c); }
   if (c.pics.some(function (p) { return p.state === 'wait' || p.state === 'read'; })) return toast('照片還在轉正，請等一下再存');
+  if (!mergeId && !c.v.date) { c.err = '請照單據填日期'; return paint(c); }
   c.saving = true; c.err = ''; paint(c);
   upload(c.pics).then(function (ids) {
     if (mergeId) return call('addPhotos', { id: mergeId, photos: ids, hasAmt: c.v.hasAmt });
@@ -416,7 +449,7 @@ var F = { '出貨單': { q: '', vendor: '', month: '', status: '' }, '請款單'
 function tagOf(d) { return '<span class="tag ' + ({ '已對帳': 'done', '差額待查': 'diff' }[d.status] || '') + '">' + esc(d.status) + '</span>'; }
 function rowOf(d) {
   return '<button class="item card" data-id="' + esc(d.id) + '"><div class="t"><b>' + esc(d.vendor) + (d.cas ? '・' + esc(d.cas) : '') + '</b>' + tagOf(d) + '</div>' +
-    '<div class="s">' + esc(d.date) + '　' + esc(d.no || '沒有單號') + (d.amount ? '　' + money(d.amount) + ' 元' : '') + '</div></button>';
+    '<div class="s">' + esc(d.date) + '　' + esc(d.no || '沒有單號') + (d.at.slice(0, 10) !== d.date ? '　' + esc(d.at.slice(5, 10)) + ' 上傳' : '') + (d.amount ? '　' + money(d.amount) + ' 元' : '') + '</div></button>';
 }
 function listView(type) {
   var f = F[type], sts = type === '請款單' ? ['未對帳', '差額待查', '已對帳', '作廢'] : ['待請款', '差額待查', '已對帳'].concat(B.me.admin ? ['作廢'] : []);
@@ -466,7 +499,7 @@ function docView(id, back) {
   function show(d) {
     var v = { vendor: d.vendor, no: d.no, date: d.date, cas: d.cas, note: d.note, hasAmt: d.hasAmt, amount: d.amount || '', tax: d.tax || '', month: d.month || '' };
     $('#app').innerHTML = '<div class="acts" style="margin:0 0 12px"><button id="bk">← 返回</button></div><div class="card"><div id="ph"></div><div class="item" style="padding:10px 0 0;margin:0"><div class="t"><b>' + esc(d.id) + '</b>' + tagOf(d) + '</div>' +
-      '<div class="s">' + esc(d.at) + '　' + esc(d.by) + ' 拍' + (d.bill ? '　請款單 ' + esc(d.bill) : '') + '</div></div>' +
+      '<div class="s">' + '上傳日 ' + esc(d.at) + '　' + esc(d.by) + ' 拍' + (d.bill ? '　請款單 ' + esc(d.bill) : '') + '</div></div>' +
       '<fieldset id="fs" style="border:0;padding:0;margin:0"' + (d.canEdit ? '' : ' disabled') + '>' + fields(v, d.type) + '</fieldset>' +
       '<div class="acts">' + (B.me.admin ? (d.status === '作廢' ? '<button id="un">還原</button>' : '<button class="danger" id="vo">作廢</button>') : '') +
       (d.canEdit ? '<button class="pri" id="sv">儲存修改</button>' : '') + '</div></div>';
