@@ -79,7 +79,7 @@ h2{font-size:18px;margin:0 0 6px}
 </style>
 </head>
 <body>
-<header id="head" hidden><b id="ttl">出貨單</b><span id="who"></span><button id="out">登出</button></header>
+<header id="head" hidden><b id="ttl">出貨單</b><span id="who"></span><button id="chg">改密碼</button><button id="out">登出</button></header>
 <main id="app"><p class="empty">讀取中…</p></main>
 <nav id="nav" hidden></nav>
 <div id="toast" role="status" hidden></div>
@@ -95,7 +95,7 @@ var $$ = function (s, r) { return [].slice.call((r || document).querySelectorAll
 function esc(s) { return String(s === undefined || s === null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
 function money(n) { return n === '' || n === undefined ? '－' : Number(n).toLocaleString('en-US'); }
 function toast(t) { var e = $('#toast'); e.textContent = t; e.hidden = false; clearTimeout(toast.t); toast.t = setTimeout(function () { e.hidden = true; }, 3200); }
-var KEY = 'yc_slip_token', token = '', NAME = 'yc_slip_name';
+var KEY = 'yc_slip_token', token = '', NAMES = 'slip_names', NAME = 'yc_slip_name';
 function ls(k, v) { try { if (v === undefined) return localStorage.getItem(k) || ''; if (v === null) localStorage.removeItem(k); else localStorage.setItem(k, v); } catch (e) { return ''; } }
 /* 正本網頁在 GitHub Pages，用 fetch 呼叫後端；從舊的 Apps Script 網址開時，改用 google.script.run */
 var API_URL = 'https://script.google.com/macros/s/AKfycby_6uNUOMfXiHlLx6rdN0li722Z-tuVptysgFH7n0ZMCXOMQBFExbC0wh2n5nGh4Gwoqw/exec';
@@ -294,16 +294,43 @@ function readMonth(raw, today) {
 var B = null, tab = 'shoot';
 function login() {
   $('#head').hidden = $('#nav').hidden = true;
-  $('#app').innerHTML = '<form class="card login"><h2>益昌出貨單</h2><label class="f">姓名<input name="name" autocomplete="username" required></label>' +
-    '<label class="f">密碼<input name="pin" type="password" inputmode="numeric" autocomplete="current-password" required></label><div class="acts"><button class="pri">登入</button></div></form>';
-  var f = $('form'); f.name.value = ls(NAME);
-  /* form.name 會拿到欄位本身，所以上面可以直接設值 */
+  $('#app').innerHTML = '<form class="card login"><h2>益昌出貨單</h2><label class="f">使用者<select name="name" required></select></label>' +
+    '<label class="f">密碼<input name="pin" type="password" inputmode="numeric" autocomplete="current-password" required></label><p class="empty" style="padding:4px 0">密碼跟請假系統同一個</p><div class="acts"><button class="pri">登入</button></div></form>';
+  var f = $('form'), sel = f.elements.name;
+  /* 名單由後端給（這個網頁是公開的，不能寫姓名）。先用上次的，再背景更新 */
+  function fill(a) {
+    var cur = sel.value || ls(NAME);
+    sel.innerHTML = '<option value="">' + (a.length ? '請選擇' : '讀取中…') + '</option>' + a.map(function (n) { return '<option' + (n === cur ? ' selected' : '') + '>' + esc(n) + '</option>'; }).join('');
+  }
+  var old = []; try { old = JSON.parse(ls(NAMES) || '[]'); } catch (e) {}
+  fill(old);
+  (function load() {
+    call('names').then(function (a) { ls(NAMES, JSON.stringify(a)); if (sel.isConnected) fill(a); })
+      .catch(function (e) { if (sel.isConnected && !old.length) { toast(e.message); setTimeout(load, 4000); } });
+  })();
   f.onsubmit = function (e) {
     e.preventDefault();
     busy($('button', f), function () {
       return call('login', { name: f.elements.name.value, pin: f.elements.pin.value }).then(function (r) {
         token = r.token; ls(KEY, token); ls(NAME, f.elements.name.value.trim()); return start();
       });
+    });
+  };
+}
+function pinView() {
+  $('#ttl').textContent = '改密碼';
+  $('#app').innerHTML = '<form class="card login" id="pinf"><h2>改密碼</h2><p class="empty" style="padding:4px 0">請假系統的密碼會一起改</p>' +
+    [['old', '原密碼', 'current-password'], ['pin', '新密碼（4 位數字）', 'new-password'], ['pin2', '再輸入一次新密碼', 'new-password']].map(function (x) {
+      return '<label class="f">' + x[1] + '<input name="' + x[0] + '" type="password" inputmode="numeric" maxlength="' + (x[0] === 'old' ? 12 : 4) + '" autocomplete="' + x[2] + '" required></label>';
+    }).join('') + '<div class="acts"><button type="button" id="pinx">取消</button><button class="pri">儲存</button></div></form>';
+  var f = $('#pinf').elements;
+  $('#pinx').onclick = function () { go(tab); };
+  $('#pinf').onsubmit = function (e) {
+    e.preventDefault();
+    if (!/^\d{4}$/.test(f.pin.value)) return toast('新密碼請輸入 4 位數字');
+    if (f.pin.value !== f.pin2.value) return toast('兩次輸入的新密碼不一樣');
+    busy($('#pinf .pri'), function () {
+      return call('changePin', { old: f.old.value, pin: f.pin.value }).then(function () { toast('密碼已更改，請假系統也用新密碼'); go(tab); });
     });
   };
 }
@@ -322,6 +349,7 @@ function go(t) {
   window.scrollTo(0, 0);
   ({ shoot: shootView, find: function () { listView('出貨單'); }, bills: function () { listView('請款單'); } })[t]();
 }
+$('#chg').onclick = pinView;
 $('#out').onclick = function () {
   if (queue.length && !confirm('還有 ' + queue.length + ' 張沒存檔，登出會不見。要登出嗎？')) return;
   call('logout').catch(function () {}); queue = []; ls(KEY, null); token = ''; login();
