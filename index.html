@@ -47,7 +47,7 @@ label.ck{display:flex;align-items:center;gap:9px;margin-top:11px;min-height:36px
 .msg.warn{background:var(--warnbg);color:var(--warn)}
 .msg.bad{background:var(--badbg);color:var(--bad)}
 .acts{display:flex;gap:9px;margin-top:13px}
-.acts .pri{flex:1}
+.acts .pri,.acts.more button{flex:1}
 .seg{display:flex;background:var(--line);border-radius:10px;padding:3px;margin-bottom:12px}
 .seg button{flex:1;border:0;background:none;min-height:40px;padding:6px}
 .seg button.on{background:#fff;font-weight:700}
@@ -386,7 +386,8 @@ function cardEl(c) {
     (c.dup ? '<div class="msg warn">這個單號 ' + esc(c.dup.date) + ' 已由' + esc(c.dup.by) + '登記過。如果是同一張單的另一聯，把照片補進去就好。' +
       '<div class="tools"><button data-merge>補到原本那張</button><button data-force>是不同單，另存</button></div></div>' : '') +
     (c.err ? '<div class="msg bad">' + esc(c.err) + '</div>' : '') +
-    '<div class="acts"><button data-del>不要了</button><button data-page>加一頁</button><button class="pri" data-save' + (c.saving ? ' disabled' : '') + '>' + (c.saving ? '存檔中…' : '存檔') + '</button></div>';
+    '<div class="acts more"><button data-page="#cam">＋ 拍下一頁</button><button data-page="#alb">＋ 相簿加頁</button></div>' +
+    '<div class="acts"><button data-del>不要了</button><button class="pri" data-save' + (c.saving ? ' disabled' : '') + '>' + (c.saving ? '存檔中…' : '存檔') + '</button></div>';
   bind(d, c.v, function (k, redraw) {
     c.touched[k] = true;
     if (k === 'vendor') { c.auto = false; setVendor(c, c.v.vendor); redraw = true; }
@@ -404,7 +405,7 @@ function cardEl(c) {
   on('[data-sug]', function () { c.v.no = c.sug; c.sug = ''; paint(c); });
   $$('[data-date]', d).forEach(function (b) { b.onclick = function () { c.v.date = b.dataset.date; c.touched.date = true; c.autoDate = false; paint(c); }; });
   on('[data-del]', function () { if (confirm('這張不存了？')) drop(c); });
-  on('[data-page]', function () { pick('#alb', c); });
+  $$('[data-page]', d).forEach(function (b) { b.onclick = function () { pick(b.dataset.page, c); }; });
   on('[data-save]', function () { saveCard(c); });
   on('[data-force]', function () { saveCard(c, true); });
   on('[data-merge]', function () { saveCard(c, false, c.dup.id); });
