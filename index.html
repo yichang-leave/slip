@@ -34,6 +34,9 @@ input[type=checkbox]{width:22px;height:22px;min-height:0;flex:none;margin:0}
 label.f{display:block;margin-top:9px;font-size:14px;color:var(--muted)}
 label.f>*{margin-top:3px;font-size:16px;color:var(--ink)}
 label.ck{display:flex;align-items:center;gap:9px;margin-top:11px;min-height:36px}
+#nav button{white-space:nowrap;padding-left:2px;padding-right:2px}
+.grp{display:flex;justify-content:space-between;align-items:baseline;font-size:17px;margin:18px 2px 8px}
+.grp small{font-size:14px;font-weight:400;color:var(--muted)}
 .two{display:grid;grid-template-columns:1fr 1fr;gap:0 10px}
 .two>*{min-width:0}
 .pics{display:flex;gap:8px;overflow-x:auto}
@@ -580,24 +583,53 @@ function rowOf(d) {
   return '<button class="item card" data-id="' + esc(d.id) + '"><div class="t"><b>' + esc(d.vendor) + (d.cas ? '・' + esc(d.cas) : '') + '</b>' + payTag(d) + tagOf(d) + '</div>' +
     '<div class="s">' + esc(d.date) + '　' + esc(d.no || '沒有單號') + (d.at.slice(0, 10) !== d.date ? '　' + esc(d.at.slice(5, 10)) + ' 上傳' : '') + (d.amount ? '　' + money(d.amount) + ' 元' : '') + '</div></button>';
 }
+/* 查詢列表的排序。後端固定給最近 200 張（新的在前），這裡只重排畫面；選過的會記在這支手機 */
+var SORTS = [['new', '日期 新→舊'], ['old', '日期 舊→新'], ['vendor', '廠商名稱'], ['month', '月份']];
+function sortRows(rows, how) {
+  var mon = function (d) { return String(d.date || '').slice(0, 7); }, gap = function (d) { return d.vendor ? 0 : 1; };
+  var ven = function (a, b) { return gap(a) - gap(b) || STROKE(a.vendor || '', b.vendor || ''); };
+  rows = rows.slice();
+  if (how === 'old') rows.reverse();
+  if (how === 'vendor') rows.sort(ven);                                             // 同廠商維持新的在前
+  if (how === 'month') rows.sort(function (a, b) { return mon(a) === mon(b) ? ven(a, b) : mon(a) < mon(b) ? 1 : -1; });   // 同月依廠商
+  return rows;
+}
+function rowsHtml(rows, how) {
+  var key = how === 'vendor' ? function (d) { return d.vendor || '沒填廠商'; }
+    : how === 'month' ? function (d) { var m = /^(\d{4})-(\d{2})/.exec(d.date || ''); return m ? m[1] + ' 年 ' + +m[2] + ' 月' : '沒填日期'; } : null;
+  rows = sortRows(rows, how);
+  if (!key) return rows.map(rowOf).join('');
+  var n = {}, last; rows.forEach(function (d) { n[key(d)] = (n[key(d)] || 0) + 1; });
+  return rows.map(function (d) {
+    var k = key(d), h = k === last ? '' : '<h2 class="grp">' + esc(k) + '<small>' + n[k] + ' 張</small></h2>';
+    last = k; return h + rowOf(d);
+  }).join('');
+}
 function listView(type) {
   var f = F[type], sts = type === '請款單' ? ['未對帳', '差額待查', '已對帳', '作廢'] : ['待請款', '差額待查', '已對帳'].concat(B.me.admin ? ['作廢'] : []);
   if (!B.me.admin) sts = ['待請款', '已對帳'];
+  var how = ls('yc_slip_sort') || 'new', got = null;
   $('#ttl').textContent = type === '請款單' ? '請款對帳' : '查詢出貨單';
   $('#app').innerHTML = '<div class="card"><input name="q" type="search" placeholder="搜尋單號、案名、廠商、備註" aria-label="搜尋" value="' + esc(f.q) + '"><div class="two">' +
     '<label class="f">廠商<select name="vendor"><option value="">全部</option>' + byName(B.vendors, 'name').map(function (v) { return '<option' + (v.name === f.vendor ? ' selected' : '') + '>' + esc(v.name) + '</option>'; }).join('') + '</select></label>' +
     '<label class="f">狀態<select name="status"><option value="">全部</option>' + sts.map(function (s) { return '<option' + (s === f.status ? ' selected' : '') + '>' + s + '</option>'; }).join('') + '</select></label></div>' +
-    (type === '請款單' ? '<div class="two">' : '') + '<label class="f">月份<input name="month" type="month" value="' + esc(f.month) + '"></label>' +
-    (type === '請款單' ? '<label class="f">付款<select name="paid"><option value="">全部</option>' + ['未付款', '已付款'].map(function (s) { return '<option' + (s === f.paid ? ' selected' : '') + '>' + s + '</option>'; }).join('') + '</select></label></div>' : '') + '</div><div id="rows"></div>';
+    '<div class="two"><label class="f">月份<input name="month" type="month" value="' + esc(f.month) + '"></label>' +
+    (type === '請款單' ? '<label class="f">付款<select name="paid"><option value="">全部</option>' + ['未付款', '已付款'].map(function (s) { return '<option' + (s === f.paid ? ' selected' : '') + '>' + s + '</option>'; }).join('') + '</select></label></div>' : '') +
+    '<label class="f">排序<select id="srt">' + SORTS.map(function (s) { return '<option value="' + s[0] + '"' + (s[0] === how ? ' selected' : '') + '>' + s[1] + '</option>'; }).join('') + '</select></label>' + (type === '請款單' ? '' : '</div>') + '</div><div id="rows"></div>';
+  $('#srt').onchange = function () { how = this.value; ls('yc_slip_sort', how); if (got) paint(); };
   var t; $$('[name]').forEach(function (el) { el.oninput = function () { f[el.name] = el.value; clearTimeout(t); t = setTimeout(load, 350); }; });
   function load() {
-    var me = ++run; $('#rows').innerHTML = '<p class="empty">讀取中…</p>';
+    var me = ++run; got = null; $('#rows').innerHTML = '<p class="empty">讀取中…</p>';
     call('list', Object.assign({ type: type }, f)).then(function (r) {
       if (me !== run || !$('#rows')) return;
-      $('#rows').innerHTML = r.rows.map(rowOf).join('') || '<p class="empty">' + (type === '請款單' ? '沒有請款單。到「拍照」切換成請款單就能新增。' : '沒有符合的出貨單') + '</p>';
-      if (r.total > r.rows.length) $('#rows').insertAdjacentHTML('beforeend', '<p class="empty">共 ' + r.total + ' 張，只列出最近 ' + r.rows.length + ' 張，請用月份或廠商縮小範圍</p>');
-      $$('.item').forEach(function (b) { b.onclick = function () { type === '請款單' && f.status !== '作廢' ? recView(b.dataset.id) : docView(b.dataset.id); }; });
+      got = r; paint();
     }).catch(function (e) { if (me === run && $('#rows')) $('#rows').innerHTML = '<p class="empty">' + esc(e.message) + '</p>'; });
+  }
+  function paint() {
+    var r = got;
+    $('#rows').innerHTML = rowsHtml(r.rows, how) || '<p class="empty">' + (type === '請款單' ? '沒有請款單。到「拍照」切換成請款單就能新增。' : '沒有符合的出貨單') + '</p>';
+    if (r.total > r.rows.length) $('#rows').insertAdjacentHTML('beforeend', '<p class="empty">共 ' + r.total + ' 張，只列出最近 ' + r.rows.length + ' 張，請用月份或廠商縮小範圍</p>');
+    $$('.item').forEach(function (b) { b.onclick = function () { type === '請款單' && f.status !== '作廢' ? recView(b.dataset.id) : docView(b.dataset.id); }; });
   }
   load();
 }
