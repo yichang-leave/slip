@@ -57,6 +57,7 @@ label.ck{display:flex;align-items:center;gap:9px;margin-top:11px;min-height:36px
 .item .s{font-size:14px;color:var(--muted);overflow-wrap:anywhere}
 .tag{font-size:13px;border-radius:99px;padding:1px 10px;background:var(--soft);white-space:nowrap}
 .tag.done{background:var(--goodbg);color:var(--good)}
+.tag.owe{background:var(--warnbg);color:var(--warn)}
 .tag.diff{background:var(--badbg);color:var(--bad)}
 .num{font-variant-numeric:tabular-nums;text-align:right}
 .rec{display:grid;grid-template-columns:26px 1fr 108px;gap:9px;align-items:center;padding:9px 0;border-bottom:1px solid var(--line)}
@@ -347,7 +348,7 @@ $('#cam').onchange = $('#alb').onchange = function () { addFiles([].slice.call(t
 
 function newCard(type) {
   return { key: ++seq, uid: Date.now().toString(36) + Math.random().toString(36).slice(2, 10), type: type, pics: [], touched: {},
-    v: { vendor: '', no: '', date: '', cas: '', note: '', hasAmt: type === '請款單', amount: '', tax: '', month: '' }, sug: '', dates: [], err: '', dup: null };
+    v: { vendor: '', no: '', date: '', cas: '', note: '', hasAmt: type === '請款單', amount: '', tax: '', month: '', paid: '未付款' }, sug: '', dates: [], err: '', dup: null };
 }
 function addFiles(files, card) {
   if (!files.length) return;
@@ -402,7 +403,8 @@ function fields(v, type) {
     '<div class="two"><label class="f">' + (bill ? '請款單號' : '單號') + '<input name="no" autocapitalize="characters" value="' + esc(v.no) + '"></label>' +
     '<label class="f">單據日期<input name="date" type="date" value="' + esc(v.date) + '"></label></div>' +
     (bill ? '<div class="two"><label class="f">帳款月份<input name="month" type="month" value="' + esc(v.month) + '"></label><label class="f">請款總額（含稅）<input name="amount" inputmode="numeric" value="' + esc(v.amount) + '"></label></div>' +
-        '<label class="f">其中稅額（沒有就空白）<input name="tax" inputmode="numeric" value="' + esc(v.tax) + '"></label>'
+        '<div class="two"><label class="f">其中稅額（沒有就空白）<input name="tax" inputmode="numeric" value="' + esc(v.tax) + '"></label><label class="f">付款<select name="paid">' +
+          ['未付款', '已付款'].map(function (s) { return '<option' + (s === v.paid ? ' selected' : '') + '>' + s + '</option>'; }).join('') + '</select></label></div>'
       : '<label class="f">案名<input name="cas" list="cases" value="' + esc(v.cas) + '"></label>') +
     '<label class="f">備註<input name="note" value="' + esc(v.note) + '"></label>' +
     (bill ? '' : '<label class="ck"><input type="checkbox" name="hasAmt"' + (v.hasAmt ? ' checked' : '') + '>單據上有金額（只有管理者看得到）</label>' +
@@ -506,10 +508,11 @@ function saveCard(c, force, mergeId) {
 }
 
 /* ---------- 查詢 ---------- */
-var F = { '出貨單': { q: '', vendor: '', month: '', status: '' }, '請款單': { q: '', vendor: '', month: '', status: '' } }, run = 0;
+var F = { '出貨單': { q: '', vendor: '', month: '', status: '' }, '請款單': { q: '', vendor: '', month: '', status: '', paid: '' } }, run = 0;
 function tagOf(d) { return '<span class="tag ' + ({ '已對帳': 'done', '差額待查': 'diff' }[d.status] || '') + '">' + esc(d.status) + '</span>'; }
+function payTag(d) { return d.paid ? '<span class="tag ' + (d.paid === '已付款' ? 'done' : 'owe') + '">' + d.paid + '</span>' : ''; }
 function rowOf(d) {
-  return '<button class="item card" data-id="' + esc(d.id) + '"><div class="t"><b>' + esc(d.vendor) + (d.cas ? '・' + esc(d.cas) : '') + '</b>' + tagOf(d) + '</div>' +
+  return '<button class="item card" data-id="' + esc(d.id) + '"><div class="t"><b>' + esc(d.vendor) + (d.cas ? '・' + esc(d.cas) : '') + '</b>' + payTag(d) + tagOf(d) + '</div>' +
     '<div class="s">' + esc(d.date) + '　' + esc(d.no || '沒有單號') + (d.at.slice(0, 10) !== d.date ? '　' + esc(d.at.slice(5, 10)) + ' 上傳' : '') + (d.amount ? '　' + money(d.amount) + ' 元' : '') + '</div></button>';
 }
 function listView(type) {
@@ -519,7 +522,8 @@ function listView(type) {
   $('#app').innerHTML = '<div class="card"><input name="q" type="search" placeholder="搜尋單號、案名、廠商、備註" aria-label="搜尋" value="' + esc(f.q) + '"><div class="two">' +
     '<label class="f">廠商<select name="vendor"><option value="">全部</option>' + B.vendors.map(function (v) { return '<option' + (v.name === f.vendor ? ' selected' : '') + '>' + esc(v.name) + '</option>'; }).join('') + '</select></label>' +
     '<label class="f">狀態<select name="status"><option value="">全部</option>' + sts.map(function (s) { return '<option' + (s === f.status ? ' selected' : '') + '>' + s + '</option>'; }).join('') + '</select></label></div>' +
-    '<label class="f">月份<input name="month" type="month" value="' + esc(f.month) + '"></label></div><div id="rows"></div>';
+    (type === '請款單' ? '<div class="two">' : '') + '<label class="f">月份<input name="month" type="month" value="' + esc(f.month) + '"></label>' +
+    (type === '請款單' ? '<label class="f">付款<select name="paid"><option value="">全部</option>' + ['未付款', '已付款'].map(function (s) { return '<option' + (s === f.paid ? ' selected' : '') + '>' + s + '</option>'; }).join('') + '</select></label></div>' : '') + '</div><div id="rows"></div>';
   var t; $$('[name]').forEach(function (el) { el.oninput = function () { f[el.name] = el.value; clearTimeout(t); t = setTimeout(load, 350); }; });
   function load() {
     var me = ++run; $('#rows').innerHTML = '<p class="empty">讀取中…</p>';
@@ -559,6 +563,7 @@ function docView(id, back) {
   call('get', { id: id }).then(show).catch(function (e) { toast(e.message); back(); });
   function show(d) {
     var v = { vendor: d.vendor, no: d.no, date: d.date, cas: d.cas, note: d.note, hasAmt: d.hasAmt, amount: d.amount || '', tax: d.tax || '', month: d.month || '' };
+    if (d.paid) v.paid = d.paid;
     $('#app').innerHTML = '<div class="acts" style="margin:0 0 12px"><button id="bk">← 返回</button></div><div class="card"><div id="ph"></div><div class="item" style="padding:10px 0 0;margin:0"><div class="t"><b>' + esc(d.id) + '</b>' + tagOf(d) + '</div>' +
       '<div class="s">' + '上傳日 ' + esc(d.at) + '　' + esc(d.by) + ' 拍' + (d.bill ? '　請款單 ' + esc(d.bill) : '') + '</div></div>' +
       '<fieldset id="fs" style="border:0;padding:0;margin:0"' + (d.canEdit ? '' : ' disabled') + '>' + fields(v, d.type) + '</fieldset>' +
@@ -580,13 +585,14 @@ function recView(id) {
   call('bill', { id: id }).then(show).catch(function (e) { toast(e.message); go('bills'); });
   function show(r) {
     var b = r.bill;
-    $('#app').innerHTML = '<div class="acts" style="margin:0 0 12px"><button id="bk">← 返回</button><button id="ed">修改資料</button></div><div class="card"><h2>' + esc(b.vendor) + '　' + esc(b.month) + ' 請款單</h2><div id="ph"></div></div>' +
+    $('#app').innerHTML = '<div class="acts" style="margin:0 0 12px"><button id="bk">← 返回</button><button id="ed">修改資料</button><button id="pay">' + (b.paid === '已付款' ? '改回未付款' : '標記已付款') + '</button></div><div class="card"><h2>' + esc(b.vendor) + '　' + esc(b.month) + ' 請款單　' + payTag(b) + '</h2><div id="ph"></div></div>' +
       '<div class="card"><h2>勾選這次請款的出貨單</h2>' + (r.slips.map(function (s) {
         return '<div class="rec" data-id="' + esc(s.id) + '"><input type="checkbox" aria-label="勾選 ' + esc(s.no || s.id) + '"' + (s.on ? ' checked' : '') + '><div><a href="#">' + esc(s.no || s.id) + '</a><small>' + esc(s.date) + '　' + esc(s.cas) + '</small></div>' +
           '<input class="num" inputmode="numeric" placeholder="金額" aria-label="金額" value="' + esc(s.amount) + '"></div>'; }).join('') || '<p class="empty">這家廠商沒有待請款的出貨單</p>') +
       '<div class="two"><label class="f">稅額<input id="tax" class="num" inputmode="numeric" value="' + esc(b.tax) + '"></label><label class="f">請款總額（含稅）<input id="amt" class="num" inputmode="numeric" value="' + esc(b.amount) + '"></label></div>' +
       '<div class="sum" id="sum"></div><div class="acts"><button class="pri" id="sv">儲存對帳</button></div></div>';
     $('#bk').onclick = function () { go('bills'); };
+    $('#pay').onclick = function () { busy(this, function () { return call('pay', { id: b.id, paid: b.paid === '已付款' ? '未付款' : '已付款' }).then(function (n) { toast('已改成' + n.paid); recView(b.id); }); }); };
     $('#ed').onclick = function () { docView(b.id, function () { recView(b.id); }); };
     photosBox($('#ph'), b, function () { recView(b.id); });
     var n = function (s) { return +String(s).replace(/[,\s]/g, '') || 0; };
