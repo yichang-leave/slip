@@ -83,6 +83,20 @@ nav button.on{color:var(--accent);font-weight:700;background:var(--soft)}
 .use small{color:var(--muted)}
 .login{max-width:360px;margin:9vh auto}
 h2{font-size:18px;margin:0 0 6px}
+.pr{border-top:1px solid var(--line);padding:10px 0}
+.pr .a{display:grid;grid-template-columns:1fr 44px;gap:6px}
+.pr .b{display:grid;grid-template-columns:minmax(0,1fr) 58px 86px 58px;gap:6px;margin-top:6px}
+.pr input{padding:8px;min-width:0}
+.pr .x{padding:0;color:var(--bad)}
+.up{color:var(--bad);font-weight:700}.down{color:var(--good);font-weight:700}
+.al{border-top:1px solid var(--line);padding:10px 0;overflow-wrap:anywhere}
+.al small,.al .old{color:var(--muted)}
+.al button{min-height:36px;padding:4px 12px;font-size:15px;margin-top:6px}
+.al a,.hist a{color:var(--accent)}
+details.pi{border-top:1px solid var(--line);padding:9px 0;overflow-wrap:anywhere}
+details.pi summary{cursor:pointer}
+.hist{font-size:15px;padding:4px 0 0 16px;color:var(--muted)}
+.dot{font-style:normal;display:inline-block;min-width:20px;border-radius:99px;background:var(--bad);color:#fff;font-size:13px;line-height:20px;padding:0 6px;margin-left:4px;font-weight:700}
 </style>
 </head>
 <body>
@@ -92,6 +106,7 @@ h2{font-size:18px;margin:0 0 6px}
 <div id="toast" role="status" hidden></div>
 <div id="zoom" hidden><img alt="單據放大"><button>關閉</button></div>
 <datalist id="cases"></datalist>
+<datalist id="known"></datalist>
 <input type="file" id="cam" accept="image/*" capture="environment" hidden>
 <input type="file" id="alb" accept="image/*" multiple hidden>
 <script>
@@ -144,6 +159,9 @@ function busy(btn, fn) {
   if (btn.disabled) return; btn.disabled = true;
   return Promise.resolve().then(fn).catch(function (e) { toast(e.message); }).then(function () { btn.disabled = false; });
 }
+
+/* 請假系統代寄通知信：後端先寫進「通知待寄」，這裡去叫它寄 */
+function sendMail() { fetch(LEAVE_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: '{"action":"notify"}' }).catch(function () {}); }
 
 /* ---------- 影像：縮小、轉向 ---------- */
 function decode(blob) {
@@ -319,7 +337,7 @@ function login() {
   function locks() { try { return JSON.parse(ls('slip_lock')) || {}; } catch (e) { return {}; } }
   var dead = {};                                         // 帳號被鎖的人，沒有倒數
   function lockSet(name, msg) {
-    if (/鎖住|秒後再試/.test(msg)) fetch(LEAVE_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: '{"action":"notify"}' }).catch(function () {});   // 請假系統代寄通知信
+    if (/鎖住|秒後再試/.test(msg)) sendMail();
     if (msg.indexOf('帳號已鎖住') >= 0) { dead[name] = msg; return tick(); }
     delete dead[name];
     var m = /(\d+) 秒後再試/.exec(msg); if (!m) return;
@@ -378,7 +396,7 @@ function start() {
   return call('boot', { dev: devName() }).then(function (b) {
     B = b; $('#who').textContent = b.me.name; $('#head').hidden = $('#nav').hidden = false; fillCases();
     $('#nav').innerHTML = [['shoot', '拍照'], ['find', '查詢']].concat(b.me.admin ? [['bills', '請款對帳'], ['use', '紀錄']] : [])
-      .map(function (t) { return '<button data-t="' + t[0] + '">' + t[1] + '</button>'; }).join('');
+      .map(function (t) { return '<button data-t="' + t[0] + '">' + t[1] + (t[0] === 'bills' ? '<i id="pn" class="dot" hidden></i>' : '') + '</button>'; }).join(''); priceLeft(b.priceNew);
     $$('#nav button').forEach(function (x) { x.onclick = function () { go(x.dataset.t); }; });
     go('shoot');
   });
@@ -610,12 +628,13 @@ function listView(type) {
   if (!B.me.admin) sts = ['待請款', '已對帳'];
   var how = ls('yc_slip_sort') || 'new', got = null;
   $('#ttl').textContent = type === '請款單' ? '請款對帳' : '查詢出貨單';
-  $('#app').innerHTML = '<div class="card"><input name="q" type="search" placeholder="搜尋單號、案名、廠商、備註" aria-label="搜尋" value="' + esc(f.q) + '"><div class="two">' +
+  $('#app').innerHTML = (type === '請款單' ? '<div class="acts" style="margin:0 0 12px"><button id="pv">品項單價、價格變動' + (B.priceNew ? '<i class="dot">' + B.priceNew + '</i>' : '') + '</button></div>' : '') + '<div class="card"><input name="q" type="search" placeholder="搜尋單號、案名、廠商、備註" aria-label="搜尋" value="' + esc(f.q) + '"><div class="two">' +
     '<label class="f">廠商<select name="vendor"><option value="">全部</option>' + byName(B.vendors, 'name').map(function (v) { return '<option' + (v.name === f.vendor ? ' selected' : '') + '>' + esc(v.name) + '</option>'; }).join('') + '</select></label>' +
     '<label class="f">狀態<select name="status"><option value="">全部</option>' + sts.map(function (s) { return '<option' + (s === f.status ? ' selected' : '') + '>' + s + '</option>'; }).join('') + '</select></label></div>' +
     '<div class="two"><label class="f">月份<input name="month" type="month" value="' + esc(f.month) + '"></label>' +
     (type === '請款單' ? '<label class="f">付款<select name="paid"><option value="">全部</option>' + ['未付款', '已付款'].map(function (s) { return '<option' + (s === f.paid ? ' selected' : '') + '>' + s + '</option>'; }).join('') + '</select></label></div>' : '') +
     '<label class="f">排序<select id="srt">' + SORTS.map(function (s) { return '<option value="' + s[0] + '"' + (s[0] === how ? ' selected' : '') + '>' + s[1] + '</option>'; }).join('') + '</select></label>' + (type === '請款單' ? '' : '</div>') + '</div><div id="rows"></div>';
+  if ($('#pv')) $('#pv').onclick = function () { priceView(); };
   $('#srt').onchange = function () { how = this.value; ls('yc_slip_sort', how); if (got) paint(); };
   var t; $$('[name]').forEach(function (el) { el.oninput = function () { f[el.name] = el.value; clearTimeout(t); t = setTimeout(load, 350); }; });
   function load() {
@@ -665,7 +684,8 @@ function docView(id, back) {
       '<div class="s">' + '上傳日 ' + esc(d.at) + '　' + esc(d.by) + ' 拍' + (d.bill ? '　請款單 ' + esc(d.bill) : '') + '</div></div>' +
       '<fieldset id="fs" style="border:0;padding:0;margin:0"' + (d.canEdit ? '' : ' disabled') + '>' + fields(v, d.type) + '</fieldset>' +
       '<div class="acts">' + (B.me.admin ? (d.status === '作廢' ? '<button id="un">還原</button>' : '<button class="danger" id="vo">作廢</button>') : '') +
-      (d.canEdit ? '<button class="pri" id="sv">儲存修改</button>' : '') + '</div></div>';
+      (d.canEdit ? '<button class="pri" id="sv">儲存修改</button>' : '') + '</div></div>' + (B.me.admin && d.canEdit ? '<div class="card" id="prb"></div>' : '');
+    if ($('#prb')) priceBox($('#prb'), d.id);
     $('#bk').onclick = back;
     photosBox($('#ph'), d, show);
     bind($('#fs'), v, function (k, redraw) { if (redraw) { var s = $('#fs [name=vendor]'); s.insertAdjacentHTML('afterbegin', '<option selected>' + esc(v.vendor) + '</option>'); } });
@@ -687,7 +707,8 @@ function recView(id) {
         return '<div class="rec" data-id="' + esc(s.id) + '"><input type="checkbox" aria-label="勾選 ' + esc(s.no || s.id) + '"' + (s.on ? ' checked' : '') + '><div><a href="#">' + esc(s.no || s.id) + '</a><small>' + esc(s.date) + '　' + esc(s.cas) + '</small></div>' +
           '<input class="num" inputmode="numeric" placeholder="金額" aria-label="金額" value="' + esc(s.amount) + '"></div>'; }).join('') || '<p class="empty">這家廠商沒有待請款的出貨單</p>') +
       '<div class="two"><label class="f">稅額<input id="tax" class="num" inputmode="numeric" value="' + esc(b.tax) + '"></label><label class="f">請款總額（含稅）<input id="amt" class="num" inputmode="numeric" value="' + esc(b.amount) + '"></label></div>' +
-      '<div class="sum" id="sum"></div><div class="acts"><button class="pri" id="sv">儲存對帳</button></div></div>';
+      '<div class="sum" id="sum"></div><div class="acts"><button class="pri" id="sv">儲存對帳</button></div></div><div class="card" id="prb"></div>';
+    priceBox($('#prb'), b.id);
     $('#bk').onclick = function () { go('bills'); };
     $('#pay').onclick = function () { busy(this, function () { return call('pay', { id: b.id, paid: b.paid === '已付款' ? '未付款' : '已付款' }).then(function (n) { toast('已改成' + n.paid); recView(b.id); }); }); };
     $('#ed').onclick = function () { docView(b.id, function () { recView(b.id); }); };
@@ -712,6 +733,100 @@ function recView(id) {
       return call('reconcile', { id: b.id, items: items, tax: $('#tax').value, amount: $('#amt').value }).then(function (x) { toast('已儲存：' + x.bill.status); show(x); });
     }); };
   }
+}
+
+/* ---------- 品項單價（只有管理者） ---------- */
+function priceLeft(n) { B.priceNew = n || 0; var e = $('#pn'); if (e) { e.hidden = !n; e.textContent = n; } }
+function priceNo(p, d) { return Number(p).toLocaleString('en-US', { maximumFractionDigits: 4 }) + (d ? '（折數 ' + esc(d) + '）' : ''); }
+function pctTag(a) { return '<span class="' + (a.pct > 0 ? 'up">漲 ' : 'down">降 ') + Math.abs(a.pct) + '%</span>'; }
+/* 下面兩個要跟 Code.gs 的 priceNorm_、discOf_ 一樣；這裡只用來邊打邊提示，存檔後以後端算的為準 */
+function pNorm(s) { return String(s || '').normalize('NFKC').toUpperCase().replace(/[×✕]/g, 'X').replace(/\s/g, '').replace(/(\d)\*(?=\d)/g, '$1X'); }
+function pDisc(v) { var d = +v; return !d ? 1 : d >= 10 ? d / 100 : d > 2 ? d / 10 : d; }
+function pKey(r) { return [r.item, r.spec, r.unit].map(pNorm).join('|'); }
+function priceBox(box, id) {
+  box.innerHTML = '<h2>品項單價</h2><p class="empty">讀取中…</p>';
+  call('priceDoc', { id: id }).then(show).catch(function (e) { box.innerHTML = '<h2>品項單價</h2><p class="empty">' + esc(e.message) + '</p>'; });
+  function show(r) {
+    if (!document.body.contains(box)) return;
+    var known = {}, del = [], label = function (k) { return [k.item, k.spec, k.unit].join('｜'); };
+    r.known.forEach(function (k) { known[pKey(k)] = k; });
+    $('#known').innerHTML = byName(r.known.map(label)).map(function (x) { return '<option value="' + esc(x) + '">'; }).join('');
+    box.innerHTML = '<h2>品項單價</h2><div class="msg">會跟這家廠商以前的單價比，不一樣就提醒。尺寸、顏色寫在「規格」，規格不同就不會拿來比。</div><div id="prs" style="margin-top:10px"></div>' +
+      '<div class="acts"><button id="padd">＋ 加一項</button><button class="pri" id="psv">儲存單價</button></div>';
+    var list = $('#prs', box);
+    function line(x) {
+      var e = document.createElement('div'), c = function (k, ph, more) { return '<input data-k="' + k + '" placeholder="' + ph + '" aria-label="' + ph + '" value="' + esc(x[k]) + '"' + (more || '') + '>'; };
+      e.className = 'pr'; e.dataset.id = x.id || ''; e.dataset.was = '';
+      e.innerHTML = '<div class="a">' + c('item', '品項', ' list="known" autocomplete="off"') + '<button class="x" aria-label="刪除這項">✕</button></div><div class="b">' +
+        c('spec', '規格') + c('unit', '單位') + c('price', '單價', ' class="num" inputmode="decimal"') + c('disc', '折數', ' class="num" inputmode="decimal"') + '</div><div class="h"></div>';
+      list.appendChild(e);
+      var v = function () { var o = {}; $$('input', e).forEach(function (i) { o[i.dataset.k] = i.value.trim(); }); return o; };
+      e.get = v; e.dataset.was = x.id ? JSON.stringify(v()) : '';
+      function hint() {
+        var o = v(), h = $('.h', e), k = known[pKey(o)], p = +o.price.replace(/[,\s$]/g, '');
+        var a = e.dataset.was === JSON.stringify(o) && x.alert;
+        if (a) { h.innerHTML = '<div class="msg warn">' + pctTag(a) + '　' + (a.kind === 'same' ? '同一個月 ' : '') + esc(a.old.date) + ' 是 ' + priceNo(a.old.price, a.old.disc) + '</div>'; return; }
+        if (!k || !o.item) { h.innerHTML = ''; return; }
+        var pct = p ? Math.round((p * pDisc(o.disc) / (k.price * pDisc(k.disc)) - 1) * 1000) / 10 : 0;
+        h.innerHTML = '<div class="msg' + (pct ? ' warn' : '') + '">' + (pct ? pctTag({ pct: pct }) + '　' : p ? '單價一樣　' : '') + esc(k.date) + ' 是 ' + priceNo(k.price, k.disc) + '</div>';
+      }
+      $$('input', e).forEach(function (i) { i.oninput = function () {
+        var s = i.dataset.k === 'item' && i.value.split('｜');
+        if (s && s.length === 3) { i.value = s[0]; $('[data-k=spec]', e).value = s[1]; $('[data-k=unit]', e).value = s[2]; }      // 從以前的品項選
+        hint();
+      }; });
+      $('.x', e).onclick = function () { if (e.dataset.id) { if (!confirm('刪除「' + v().item + '」的單價？按「儲存單價」後生效。')) return; del.push(e.dataset.id); } e.remove(); };
+      hint(); return e;
+    }
+    r.rows.forEach(line);
+    $('#padd', box).onclick = function () { $('input', line({ item: '', spec: '', unit: '', price: '', disc: '' })).focus(); };
+    $('#psv', box).onclick = function () { busy(this, function () {
+      var rows = $$('.pr', list).filter(function (e) { var o = e.get(); return e.dataset.id ? JSON.stringify(o) !== e.dataset.was : o.item || o.price || o.spec; }).map(function (e) { return Object.assign({ id: e.dataset.id }, e.get()); });
+      if (!rows.length && !del.length) { toast('沒有要存的'); return; }
+      return call('priceSave', { id: id, rows: rows, del: del }).then(function (n) {
+        priceLeft(n.left); if (n.fresh) sendMail();
+        toast(n.fresh ? '已儲存，有 ' + n.fresh + ' 項單價跟之前不一樣' : '已儲存'); show(n);
+      });
+    }); };
+  }
+}
+/* 價格變動提醒＋所有品項的歷史單價 */
+function priceView(q, vendor) {
+  tab = 'bills'; $('#ttl').textContent = '品項單價'; window.scrollTo(0, 0);
+  $('#app').innerHTML = '<div class="acts" style="margin:0 0 12px"><button id="bk">← 返回</button></div><div class="card"><input id="pq" type="search" placeholder="搜尋品項、規格" aria-label="搜尋" value="' + esc(q || '') + '">' +
+    '<label class="f">廠商<select id="pven"><option value="">全部</option>' + byName(B.vendors, 'name').map(function (v) { return '<option' + (v.name === vendor ? ' selected' : '') + '>' + esc(v.name) + '</option>'; }).join('') + '</select></label></div><div id="prv"></div>';
+  $('#bk').onclick = function () { go('bills'); };
+  var t; $('#pq').oninput = function () { clearTimeout(t); t = setTimeout(load, 350); }; $('#pven').onchange = load;
+  function link(x) { return x.doc ? ' <a href="#" data-doc="' + esc(x.doc) + '"' + (x.bill ? ' data-bill="1"' : '') + '>' + esc(x.no || x.doc) + '</a>' : ''; }
+  function load() {
+    var me = ++run; $('#prv').innerHTML = '<p class="empty">讀取中…</p>';
+    call('prices', { q: $('#pq').value.trim(), vendor: $('#pven').value }).then(function (r) { if (me === run && $('#prv')) paint(r); })
+      .catch(function (e) { if (me === run && $('#prv')) $('#prv').innerHTML = '<p class="empty">' + esc(e.message) + '</p>'; });
+  }
+  function alertHtml(a) {
+    return '<div class="al"><b>' + esc(a.vendor) + '　' + esc(a.item) + '</b>　' + pctTag(a) + '<div>' + esc(a.spec) + (a.unit ? '　每' + esc(a.unit) : '') + '</div>' +
+      '<div>' + esc(a.date) + '　<b>' + priceNo(a.price, a.disc) + '</b>' + link(a) + (a.note ? '　<small>' + esc(a.note) + '</small>' : '') + '</div>' +
+      '<div class="old">' + (a.kind === 'same' ? '同一個月也有　' : '之前　') + esc(a.old.date) + '　' + priceNo(a.old.price, a.old.disc) + (a.old.note ? '　<small>' + esc(a.old.note) + '</small>' : '') + '</div>' +
+      (a.seen ? '<small>' + esc(a.seen) + ' 看過</small>' : '<button data-seen="' + esc(a.id) + '">知道了</button>') + '</div>';
+  }
+  function paint(r) {
+    priceLeft(r.left);
+    var fresh = r.alerts.filter(function (a) { return !a.seen; }), old = r.alerts.filter(function (a) { return a.seen; });
+    var items = r.items.slice().sort(function (a, b) { return STROKE(a.vendor, b.vendor) || STROKE(a.item, b.item) || STROKE(a.spec, b.spec); }), last = '';
+    $('#prv').innerHTML = '<div class="card"><h2>單價不一樣' + (fresh.length ? '（' + fresh.length + ' 項還沒看）' : '') + '</h2>' + (fresh.map(alertHtml).join('') || '<p class="empty">目前沒有要留意的</p>') +
+      (old.length ? '<details class="pi"><summary>看過的 ' + old.length + ' 項</summary>' + old.map(alertHtml).join('') + '</details>' : '') + '</div>' +
+      '<div class="card"><h2>所有品項</h2><div class="msg">點開可以看以前每一次的單價</div>' + (items.map(function (x) {
+        var h = x.vendor === last ? '' : '<h2 class="grp">' + esc(x.vendor) + '</h2>'; last = x.vendor;
+        return h + '<details class="pi"><summary>' + esc(x.item) + (x.spec ? '　' + esc(x.spec) : '') + '　<b>' + priceNo(x.hist[0].price, x.hist[0].disc) + '</b>' + (x.unit ? '／' + esc(x.unit) : '') + '</summary>' +
+          x.hist.map(function (y) { return '<div class="hist">' + esc(y.date) + '　' + priceNo(y.price, y.disc) + link(y) + (y.note ? '　' + esc(y.note) : '') + '</div>'; }).join('') + '</details>'; }).join('') || '<p class="empty">還沒有單價資料</p>') +
+      (r.total > r.items.length ? '<p class="empty">共 ' + r.total + ' 項，只列出 ' + r.items.length + ' 項，請用廠商或搜尋縮小範圍</p>' : '') + '</div>';
+    $$('[data-seen]').forEach(function (b) { b.onclick = function () { busy(b, function () { return call('priceSeen', { ids: [b.dataset.seen] }).then(load); }); }; });
+    $$('[data-doc]').forEach(function (a) { a.onclick = function (e) {
+      e.preventDefault(); var pq = $('#pq').value, pv = $('#pven').value;
+      docView(a.dataset.doc, function () { priceView(pq, pv); });
+    }; });
+  }
+  load();
 }
 
 /* ---------- 使用紀錄（只有管理者） ---------- */
