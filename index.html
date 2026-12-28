@@ -76,6 +76,8 @@ nav button.on{color:var(--accent);font-weight:700;background:var(--soft)}
 #zoom img{display:block;width:100%;min-height:0;margin:auto}
 #zoom img.big{width:230%;max-width:none}
 #zoom button{position:fixed;right:14px;top:14px}
+.use{padding:9px 0;border-top:1px solid var(--line);overflow-wrap:anywhere}
+.use small{color:var(--muted)}
 .login{max-width:360px;margin:9vh auto}
 h2{font-size:18px;margin:0 0 6px}
 </style>
@@ -101,6 +103,7 @@ var KEY = 'yc_slip_token', token = '', NAMES = 'slip_names', NAME = 'yc_slip_nam
 function ls(k, v) { try { if (v === undefined) return localStorage.getItem(k) || ''; if (v === null) localStorage.removeItem(k); else localStorage.setItem(k, v); } catch (e) { return ''; } }
 /* 正本網頁在 GitHub Pages，用 fetch 呼叫後端；從舊的 Apps Script 網址開時，改用 google.script.run */
 var API_URL = 'https://script.google.com/macros/s/AKfycby_6uNUOMfXiHlLx6rdN0li722Z-tuVptysgFH7n0ZMCXOMQBFExbC0wh2n5nGh4Gwoqw/exec';
+var LEAVE_URL = 'https://script.google.com/macros/s/AKfycbzEtL31F2hzwniVKMemSxTiIogU__bLnMwH3XOoQaMnpm6mJG4Gc7ET4SjyEtJxGkOOwA/exec';
 var IN_GAS = typeof google !== 'undefined' && google.script && google.script.run;
 function send(action, p) {
   if (IN_GAS) return new Promise(function (ok, no) {
@@ -117,6 +120,12 @@ function send(action, p) {
     if (!r.ok) throw new Error(r.error);
     return r.data;
   });
+}
+/* 使用紀錄用的裝置簡述，例「iPhone・Safari」 */
+function devName() {
+  var u = navigator.userAgent || '';
+  return (/iPhone/.test(u) ? 'iPhone' : /iPad/.test(u) ? 'iPad' : /Android/.test(u) ? 'Android' : /Windows/.test(u) ? 'Windows' : /Mac OS X/.test(u) ? 'Mac' : '其他') + '・' +
+    (/Line\//.test(u) ? 'LINE' : /EdgA?\/|EdgiOS/.test(u) ? 'Edge' : /CriOS|Chrome\//.test(u) ? 'Chrome' : /FxiOS|Firefox/.test(u) ? 'Firefox' : /Safari\//.test(u) ? 'Safari' : '瀏覽器');
 }
 function call(action, p) {
   return send(action, p || {}).catch(function (e) {
@@ -298,17 +307,22 @@ function login() {
   $('#head').hidden = $('#nav').hidden = true;
   $('#app').innerHTML = '<form class="card login"><h2>益昌出貨單</h2><label class="f">使用者<select name="name" required></select></label>' +
     '<label class="f">密碼<input name="pin" type="password" inputmode="numeric" autocomplete="current-password" required></label><p class="empty" style="padding:4px 0">密碼跟請假系統同一個</p><div class="acts"><button class="pri">登入</button></div>' +
-    '<p class="lock" role="timer" hidden></p><p class="empty" style="padding:10px 0 0">1分鐘內連續打錯 5 次，會鎖 10 分鐘</p></form>';
+    '<p class="lock" role="timer" hidden></p><p class="empty" style="padding:10px 0 0">1分鐘內連續打錯 5 次，會鎖 10 分鐘；一天內累計打錯 10 次，會鎖帳號</p></form>';
   var f = $('form'), sel = f.elements.name, lk = $('.lock', f);
   /* 鎖定倒數：後端回「請 N 秒後再試」就開始；記在這支手機，重新整理也接著倒數。真正擋的是後端 */
   function locks() { try { return JSON.parse(ls('slip_lock')) || {}; } catch (e) { return {}; } }
+  var dead = {};                                         // 帳號被鎖的人，沒有倒數
   function lockSet(name, msg) {
+    if (/鎖住|秒後再試/.test(msg)) fetch(LEAVE_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: '{"action":"notify"}' }).catch(function () {});   // 請假系統代寄通知信
+    if (msg.indexOf('帳號已鎖住') >= 0) { dead[name] = msg; return tick(); }
+    delete dead[name];
     var m = /(\d+) 秒後再試/.exec(msg); if (!m) return;
     var o = locks(); o[name] = Date.now() + m[1] * 1000; ls('slip_lock', JSON.stringify(o)); tick();
   }
   function tick() {
     var left = Math.ceil(((locks()[sel.value] || 0) - Date.now()) / 1000);
-    if (left > 0) { lk.hidden = false; lk.innerHTML = '密碼連續打錯 5 次，已鎖住<b>' + Math.floor(left / 60) + ':' + ('0' + left % 60).slice(-2) + '</b>倒數完就可以再試'; }
+    if (dead[sel.value]) { lk.hidden = false; lk.textContent = dead[sel.value]; }
+    else if (left > 0) { lk.hidden = false; lk.innerHTML = '密碼連續打錯 5 次，已鎖住<b>' + Math.floor(left / 60) + ':' + ('0' + left % 60).slice(-2) + '</b>倒數完就可以再試'; }
     else if (!lk.hidden && lk.dataset.n === sel.value) lk.textContent = '可以重新登入了';
     else lk.hidden = true;
     lk.dataset.n = sel.value;
@@ -331,7 +345,7 @@ function login() {
     e.preventDefault();
     busy($('button', f), function () {
       var name = sel.value;
-      return call('login', { name: name, pin: f.elements.pin.value }).then(function (r) {
+      return call('login', { name: name, pin: f.elements.pin.value, dev: devName() }).then(function (r) {
         token = r.token; ls(KEY, token); ls(NAME, name.trim()); return start();
       }, function (e) { f.elements.pin.value = ''; lockSet(name, e.message); throw e; });
     });
@@ -350,14 +364,14 @@ function pinView() {
     if (!/^\d{4}$/.test(f.pin.value)) return toast('新密碼請輸入 4 位數字');
     if (f.pin.value !== f.pin2.value) return toast('兩次輸入的新密碼不一樣');
     busy($('#pinf .pri'), function () {
-      return call('changePin', { old: f.old.value, pin: f.pin.value }).then(function () { toast('密碼已更改，請假系統也用新密碼'); go(tab); });
+      return call('changePin', { old: f.old.value, pin: f.pin.value, dev: devName() }).then(function () { toast('密碼已更改，請假系統也用新密碼'); go(tab); });
     });
   };
 }
 function start() {
-  return call('boot').then(function (b) {
+  return call('boot', { dev: devName() }).then(function (b) {
     B = b; $('#who').textContent = b.me.name; $('#head').hidden = $('#nav').hidden = false; fillCases();
-    $('#nav').innerHTML = [['shoot', '拍照'], ['find', '查詢']].concat(b.me.admin ? [['bills', '請款對帳']] : [])
+    $('#nav').innerHTML = [['shoot', '拍照'], ['find', '查詢']].concat(b.me.admin ? [['bills', '請款對帳'], ['use', '紀錄']] : [])
       .map(function (t) { return '<button data-t="' + t[0] + '">' + t[1] + '</button>'; }).join('');
     $$('#nav button').forEach(function (x) { x.onclick = function () { go(x.dataset.t); }; });
     go('shoot');
@@ -367,12 +381,12 @@ function fillCases() { $('#cases').innerHTML = B.cases.map(function (c) { return
 function go(t) {
   tab = t; $$('#nav button').forEach(function (x) { x.classList.toggle('on', x.dataset.t === t); });
   window.scrollTo(0, 0);
-  ({ shoot: shootView, find: function () { listView('出貨單'); }, bills: function () { listView('請款單'); } })[t]();
+  ({ shoot: shootView, find: function () { listView('出貨單'); }, bills: function () { listView('請款單'); }, use: function () { useView(''); } })[t]();
 }
 $('#chg').onclick = pinView;
 $('#out').onclick = function () {
   if (queue.length && !confirm('還有 ' + queue.length + ' 張沒存檔，登出會不見。要登出嗎？')) return;
-  call('logout').catch(function () {}); queue = []; ls(KEY, null); token = ''; login();
+  call('logout', { dev: devName() }).catch(function () {}); queue = []; ls(KEY, null); token = ''; login();
 };
 window.addEventListener('beforeunload', function (e) { if (queue.length) { e.preventDefault(); e.returnValue = ''; } });
 
@@ -663,6 +677,22 @@ function recView(id) {
       return call('reconcile', { id: b.id, items: items, tax: $('#tax').value, amount: $('#amt').value }).then(function (x) { toast('已儲存：' + x.bill.status); show(x); });
     }); };
   }
+}
+
+/* ---------- 使用紀錄（只有管理者） ---------- */
+function useView(who) {
+  $('#ttl').textContent = '使用紀錄'; $('#app').innerHTML = '<p class="empty">讀取中…</p>';
+  call('usage', { name: who }).then(function (r) {
+    if (tab !== 'use') return;
+    $('#app').innerHTML = r.locked.map(function (x) {
+        return '<div class="card"><b>' + esc(x.name) + '</b>　' + (x.dead ? '帳號已鎖住' : '鎖 10 分鐘中') + '<div class="acts"><button class="pri" data-un="' + esc(x.name) + '">解除鎖定</button></div></div>'; }).join('') +
+      '<div class="card"><label class="f">使用者<select id="uw"><option value="">全部</option>' + r.names.map(function (n) { return '<option' + (n === who ? ' selected' : '') + '>' + esc(n) + '</option>'; }).join('') + '</select></label>' +
+      (r.rows.map(function (x) {
+        return '<div class="use"><div><b>' + esc(x.name) + '</b>　<span' + (/^(失敗|鎖)/.test(x.act) ? ' style="color:var(--bad)"' : '') + '>' + esc(x.act) + '</span>　' + esc(x.item) + '</div><small>' + esc(x.at.slice(0, 16)) + (x.dev ? '　' + esc(x.dev) : '') + '</small></div>'; }).join('') || '<p class="empty">還沒有紀錄</p>') +
+      '<p class="empty">最近 ' + r.rows.length + ' 筆，完整紀錄在試算表「使用紀錄」</p></div>';
+    $('#uw').onchange = function () { useView(this.value); };
+    $$('[data-un]').forEach(function (b) { b.onclick = function () { busy(b, function () { return call('unlock', { name: b.dataset.un }).then(function () { toast('已解除 ' + b.dataset.un); useView(who); }); }); }; });
+  }).catch(function (e) { if (tab === 'use') $('#app').innerHTML = '<p class="empty">' + esc(e.message) + '</p>'; });
 }
 
 /* ---------- 放大看 ---------- */
