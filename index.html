@@ -168,14 +168,14 @@ function getWorker() {
   }
   return worker;
 }
-function clearUp(c) {
+function clearUp(c, ch) {          // ch：0 紅色通道、1 綠色通道（紅字在紅色通道會消失）
   var w = c.width, h = c.height, x = c.getContext('2d'), im = x.getImageData(0, 0, w, h), d = im.data, W = w + 1, S = new Float64Array(W * (h + 1)), i, j, a;
-  for (j = 0; j < h; j++) for (a = 0, i = 0; i < w; i++) { a += d[(j * w + i) * 4]; S[(j + 1) * W + i + 1] = S[j * W + i + 1] + a; }
+  for (j = 0; j < h; j++) for (a = 0, i = 0; i < w; i++) { a += d[(j * w + i) * 4 + ch]; S[(j + 1) * W + i + 1] = S[j * W + i + 1] + a; }
   var R = Math.round(Math.max(w, h) / 50);
   for (j = 0; j < h; j++) for (i = 0; i < w; i++) {
     var x0 = Math.max(0, i - R), x1 = Math.min(w, i + R + 1), y0 = Math.max(0, j - R), y1 = Math.min(h, j + R + 1), k = (j * w + i) * 4;
     var m = (S[y1 * W + x1] - S[y0 * W + x1] - S[y1 * W + x0] + S[y0 * W + x0]) / ((x1 - x0) * (y1 - y0));
-    d[k] = d[k + 1] = d[k + 2] = (d[k] / (m || 1) - 0.55) / 0.4 * 255;
+    d[k] = d[k + 1] = d[k + 2] = (d[k + ch] / (m || 1) - 0.55) / 0.4 * 255;
   }
   x.putImageData(im, 0, 0);
   return c;
@@ -184,11 +184,13 @@ function findUp(im) {              // → { rot, sure, text }
   return getWorker().then(function (w) {
     var tall = im.naturalHeight > im.naturalWidth, best = { rot: 0, n: 0, text: '', raw: '' }, next = 0;
     var order = tall ? [90, 270, 0, 180] : [0, 180, 90, 270];      // 單據幾乎都是橫的，先試比較可能的方向
-    var base = clearUp(draw(im, 1600, 0));
+    var ch = 0, base = clearUp(draw(im, 1600, 0), ch);
     function step(i) {
+      if (i === order.length && !ch && best.n < 2) { ch = 1; base = clearUp(draw(im, 1600, 0), ch); i = 0; }
       if (i === order.length) return { rot: best.rot, sure: best.n >= 2 && best.n > next, text: best.text, raw: best.raw };
       return w.recognize(draw(base, 1600, order[i])).then(function (r) {
         var t = r.data.text.replace(/\s+/g, ''), n = WORDS.filter(function (k) { return t.indexOf(k) >= 0; }).length;
+        if (vendorOf(t)) n += 2;                // 讀得出廠商電話，方向就一定對
         if (n > best.n) { next = best.n; best = { rot: order[i], n: n, text: t, raw: r.data.text }; } else next = Math.max(next, n);
         return n >= 3 ? { rot: order[i], sure: true, text: t, raw: r.data.text } : step(i + 1);      // 方向錯時最多讀到 1 個，3 個就確定
       });
@@ -196,41 +198,94 @@ function findUp(im) {              // → { rot, sure, text }
     return step(0);
   });
 }
-function guess(text) {             // 認廠商；單號只當建議，因為偶爾會讀錯一碼
-  var flat = function (s) { return String(s).toUpperCase().replace(/[\s\-.,:：()（）]/g, ''); }, t = flat(text), top = null, n = 0;
+function flat(s) { return String(s).toUpperCase().replace(/[\s\-.,:：()（）]/g, ''); }
+function vendorOf(text) {
+  var t = flat(text), top = null, n = 0;
   B.vendors.forEach(function (v) {
     var k = String(v.keys || '').split(',').filter(function (x) { return x && t.indexOf(flat(x)) >= 0; }).length;
     if (k > n) { n = k; top = v; }
   });
-  var no = '';
-  if (top && top.no) { try {
-    /* 前後還連著數字的是電話、統編黏在一起，不是單號 */
-    var U = text.toUpperCase(), re = new RegExp(top.no, 'g'), m;
-    while (!no && (m = re.exec(U)) && m[0]) if (!/\d/.test(U.charAt(m.index - 1)) && !/\d/.test(U.charAt(re.lastIndex))) no = m[0];
-  } catch (e) { /* 格式寫錯就不建議 */ } }
-  return { vendor: top, no: no };
+  return top;
 }
-
+/* 認廠商、讀單號。單號只當建議，因為偶爾會讀錯一碼。
+   單號裡有年月的，會檢查是不是最近一年內；不合理就用單據日期校正，raw 是原本讀到的。 */
+function guess(text, date) {
+  var top = vendorOf(text), out = { vendor: top, no: '', raw: '' }, U = text.toUpperCase().replace(/[^\S\n]/g, ''), best = -1, m, re, kind;
+  if (!top || !top.no) return out;
+  var KIND = { '{民國年月日}': ['(1\\d{6})', 3, 1], '{民國年月}': ['(1\\d{4})', 3, 0], '{西元年月日}': ['(20\\d{6})', 4, 1] };
+  try {
+    re = new RegExp(top.no.replace(/\{[^{}\d]+\}/, function (k) { kind = KIND[k]; return kind[0]; }), 'g');
+  } catch (e) { return out; }                       // 格式寫錯就不建議
+  while ((m = re.exec(U)) && m[0]) {
+    /* 前後還連著數字的是電話、統編黏在一起，不是單號 */
+    if (/\d/.test(U.charAt(m.index - 1)) || /\d/.test(U.charAt(re.lastIndex))) continue;
+    var before = U.slice(Math.max(0, m.index - 6), m.index), no = m[0], raw = '';
+    var score = /訂單|報價|發票|統/.test(before) ? 0 : /[單編]號[^\d]*$/.test(before) ? 3 : 1;
+    if (kind) {
+      var y = kind[1], s = m[1], ymd = (+s.slice(0, y) + (y === 3 ? 1911 : 0)) + '-' + s.slice(y, y + 2) + '-' + (s.slice(y + 2) || '01');
+      if (!okDate(ymd, B.today)) {
+        if (!date || score < 3) continue;
+        var p = date.split('-'), fix = (p[0] - (y === 3 ? 1911 : 0)) + p[1] + (kind[2] ? p[2] : '');
+        raw = no; no = no.replace(s, fix); score = 2;
+      }
+    }
+    if (score > best) { best = score; out.no = no; out.raw = raw; }
+  }
+  /* 「單號：」後面多讀或少讀一碼（115 讀成 1153）：流水號留著，年月用單據日期補 */
+  var tail = kind && /^\{[^{}]+\}\\d\{(\d)\}$/.exec(top.no);
+  if (!out.no && tail && date && (m = /單號[:：]?\n?(\d{8,14})(?!\d)/.exec(U))) {
+    var q = date.split('-'), full = (q[0] - (kind[1] === 3 ? 1911 : 0)) + q[1] + (kind[2] ? q[2] : '');
+    if (Math.abs(m[1].length - full.length - tail[1]) === 1) { out.raw = m[1]; out.no = full + m[1].slice(-tail[1]); }
+  }
+  return out;
+}
+/* 真的有這一天，而且在最近一年內、不晚於今天 */
+function okDate(s, today) {
+  var p = s.split('-'), t = new Date(Date.UTC(+p[0], p[1] - 1, +p[2]));
+  return t.getUTCMonth() === p[1] - 1 && t.getUTCDate() === +p[2] && s <= today && s >= (+today.slice(0, 4) - 1) + today.slice(4);
+}
 /* 讀單據日期：西元（2026/12/28）、民國（115年12月28日），「日期」後面也接受不分隔的 1151228。
+   也有 0115.11.10、02.12.2026 的寫法；斜線常被讀成 7（115711/19），至少有一個斜線才算。
+   請款單上有一堆出貨日期，所以只取結帳日、製表日這類。
    只收最近一年內、不晚於今天的，擋掉讀錯的數字。回傳 { date: 有把握的那個或空白, all: 全部候選 } */
-function readDates(raw, today) {
-  var got = {}, min = (+today.slice(0, 4) - 1) + today.slice(4);
+function readDates(raw, today, bill) {
+  var got = {};
   function add(y, m, d, before) {
-    y = +y < 1911 ? +y + 1911 : +y; m = +m; d = +d;
-    var t = new Date(Date.UTC(y, m - 1, d)); if (t.getUTCMonth() !== m - 1 || t.getUTCDate() !== d) return;
-    var s = t.toISOString().slice(0, 10); if (s > today || s < min) return;
-    var c = before.replace(/\s/g, '').slice(-8);
-    var p = /列印|印表|製表|訂單|訂購|訂貨|預交|到期|有效|報價/.test(c) ? 0 : /(日期|出貨日|送貨日|銷貨日|交貨日)[^\d]*$/.test(c) ? 2 : 1;
+    y = +y < 1911 ? +y + 1911 : +y;
+    var s = y + '-' + ('0' + +m).slice(-2) + '-' + ('0' + +d).slice(-2); if (!okDate(s, today)) return;
+    var c = before.replace(/\s/g, '').slice(-8), made = /(列印|印表|製表|製單|結帳|對帳單)日期?[^\d]*$|TAIPEI,$/i.test(c), p;
+    if (bill) { if (!made) return; p = 2; }
+    else p = made || /列印|印表|製表|訂單|訂購|訂貨|預交|到期|有效|報價/.test(c) ? 0 : /(日期|出貨日|送貨日|銷貨日|交貨日)[^\d]*$/.test(c) ? 2 : 1;
     got[s] = Math.max(p, s in got ? got[s] : 0);
   }
   [raw, raw.replace(/[^\S\n]/g, '')].forEach(function (t) {      // 第二輪去掉空白，處理字被拆開的情況
-    var m, re = /(^|[^\d])(20\d\d|1\d\d)[ ]*[\/\-.年][ ]*(\d{1,2})[ ]*[\/\-.月][ ]*(\d{1,2})(?!\d)/g;
+    var m, re = /(^|[^\d])(20\d\d|0?1\d\d)[ ]*[\/\-.年][ ]*(\d{1,2})[ ]*[\/\-.月][ ]*(\d{1,2})(?!\d)/g;
     while ((m = re.exec(t))) add(m[2], m[3], m[4], t.slice(0, m.index + m[1].length));
-    re = /日期[:：\s]*(20\d\d|1\d\d)(\d\d)(\d\d)(?!\d)/g;
+    re = /(^|[^\d])(20\d\d|0?1\d\d)(?:7(\d\d)\/|\/(\d\d)7)(\d\d)(?!\d)/g;
+    while ((m = re.exec(t))) add(m[2], m[3] || m[4], m[5], t.slice(0, m.index + m[1].length));
+    re = /(^|[^\d])(\d\d)\.(\d\d)\.(20\d\d)(?!\d)/g;
+    while ((m = re.exec(t))) add(m[4], m[3], m[2], t.slice(0, m.index + m[1].length));
+    re = /日期[:：\s]*(20\d\d|0?1\d\d)(\d\d)(\d\d)(?!\d)/g;
     while ((m = re.exec(t))) add(m[1], m[2], m[3], t.slice(0, m.index) + '日期');
   });
   var all = Object.keys(got).sort(function (a, b) { return got[b] - got[a] || (a < b ? 1 : -1); });
   return { date: all.length && got[all[0]] > 0 && (all.length === 1 || got[all[0]] > got[all[1]]) ? all[0] : '', all: all };
+}
+/* 請款單的帳款月份：「帳款月份 0115.11」「115年11月份」「十一月份請款單」。只收最近三個月，擋掉 11 讀成 1 */
+function readMonth(raw, today) {
+  var t = raw.replace(/\s/g, ''), T = +today.slice(0, 4) * 12 + +today.slice(5, 7) - 1, m;
+  function ok(y, mo) {
+    y = +y < 1911 ? +y + 1911 : +y; var k = y * 12 + +mo - 1;
+    return +mo >= 1 && +mo <= 12 && k <= T && k >= T - 3 ? y + '-' + ('0' + +mo).slice(-2) : '';
+  }
+  var r = (m = /帳.{0,3}月[^\d]{0,4}(20\d\d|0?1\d\d)[年\/.\-](\d{1,2})(?!\d)/.exec(t)) && ok(m[1], m[2]) ||
+    (m = /帳.{0,3}月[^\d]{0,4}(\d\d)\/(20\d\d)(?!\d)/.exec(t)) && ok(m[2], m[1]) ||
+    (m = /(20\d\d|0?1\d\d)[年\/](\d{1,2})月(?!\d)/.exec(t)) && ok(m[1], m[2]);
+  if (r) return r;
+  m = /(\d{1,2}|十[一二]?|[一二三四五六七八九])月份?(?:對帳|請款|應收)/.exec(t);
+  if (!m) return '';
+  var mo = +m[1] || (m[1].charAt(0) === '十' ? 10 + ' 一二'.indexOf(m[1].charAt(1) || ' ') : ' 一二三四五六七八九'.indexOf(m[1]));
+  return ok(today.slice(0, 4), mo) || ok(+today.slice(0, 4) - 1, mo) || '';
 }
 /* 讀日期結束 */
 
@@ -314,10 +369,12 @@ function prepare(c, p) {
   }).then(function (r) {
     if (!p.byHand) p.rot = r.rot;
     p.state = r.sure || p.byHand ? 'ok' : 'unsure';
-    var g = guess(r.text);
+    var bill = c.type === '請款單', dt = readDates(r.raw || '', B.today, bill), g = guess(r.raw || r.text, dt.date || c.v.date);
+    if (!bill && /請款單|對帳單|對帳明|對帳簡表|應收帳款|帳單明細|未收明細/.test(r.text)) { c.looksBill = true; if (!c.touched.hasAmt) c.v.hasAmt = true; }
     if (g.vendor && !c.v.vendor && !c.touched.vendor) { setVendor(c, g.vendor.name); c.auto = true; }
-    if (g.no && !c.v.no) c.sug = g.no;
-    var dt = readDates(r.raw || '', B.today);
+    if (g.no && !c.v.no && !bill && !c.sug) { c.sug = g.no; c.sugRaw = g.raw; }     // 請款單上的是各張出貨單的單號，不是它自己的
+    var mo = bill && !c.v.month && !c.touched.month && readMonth(r.raw || '', B.today);
+    if (mo) { c.v.month = mo; c.autoMonth = true; }
     dt.all.forEach(function (s) { if (c.dates.indexOf(s) < 0) c.dates.push(s); });
     if (dt.date && !c.v.date && !c.touched.date) { c.v.date = dt.date; c.autoDate = true; }
     return p.rot ? render(p, im) : null;
@@ -332,7 +389,7 @@ function render(p, im) {
 function setVendor(c, name) {
   c.v.vendor = name;
   var v = B.vendors.filter(function (x) { return x.name === name; })[0];
-  if (c.type === '出貨單' && !c.touched.hasAmt) c.v.hasAmt = !!(v && v.amt);
+  if (c.type === '出貨單' && !c.touched.hasAmt) c.v.hasAmt = !!(v && v.amt) || !!c.looksBill;
 }
 function paint(c) { var o = $('#c' + c.key); if (o) o.replaceWith(cardEl(c)); }
 
@@ -377,12 +434,14 @@ function cardEl(c) {
     (wait ? '<div class="msg">正在自動轉正、辨認廠商… 可以先填資料</div>' : '') +
     (unsure ? '<div class="msg warn">看不出方向，請確認照片是正的</div>' : '') +
     (c.auto ? '<div class="msg">自動認出廠商：' + esc(c.v.vendor) + '，請看一下對不對</div>' : '') +
+    (c.looksBill ? '<div class="msg warn">這張看起來是請款單或對帳單，已標記「有金額」。' + (B.me.admin ? '要用來對帳的話，請按「不要了」，在最上面切到「請款單」再拍。' : '') + '</div>' : '') +
+    (c.autoMonth && !wait ? '<div class="msg">從單據讀到帳款月份：' + esc(c.v.month) + '，請看一下對不對</div>' : '') +
     (wait ? '' : c.autoDate ? '<div class="msg">從單據讀到日期：' + esc(c.v.date) + '，請看一下對不對</div>' :
       !c.v.date ? '<div class="msg warn">' + (c.dates.length ? '單據日期不確定是哪一個，請選或自己填' : '沒讀到單據日期，請照單據填') + '</div>' : '') +
-    (!wait && (c.autoDate || !c.v.date) ? '<div class="tools">' + c.dates.filter(function (s) { return s !== c.v.date; }).map(function (s) {
+    (!wait && (c.autoDate || !c.v.date) ? '<div class="tools">' + c.dates.slice(0, 4).concat(c.type === '請款單' && c.dates.indexOf(B.today) < 0 ? [B.today] : []).filter(function (s) { return s !== c.v.date; }).map(function (s) {
       return '<button data-date="' + s + '">改用 ' + s + '</button>'; }).join('') + '</div>' : '') +
     fields(c.v, c.type) +
-    (c.sug && !c.v.no ? '<div class="msg">讀到單號 <b>' + esc(c.sug) + '</b>，可能有錯字<div class="tools"><button data-sug>核對無誤，帶入</button></div></div>' : '') +
+    (c.sug && !c.v.no ? (c.sugRaw ? '<div class="msg warn">讀到單號 ' + esc(c.sugRaw) + '，但開頭的年月跟日期對不起來，應該是 <b>' + esc(c.sug) + '</b>，請看清楚<div' : '<div class="msg">讀到單號 <b>' + esc(c.sug) + '</b>，可能有錯字<div') + ' class="tools"><button data-sug>核對無誤，帶入</button></div></div>' : '') +
     (c.dup ? '<div class="msg warn">這個單號 ' + esc(c.dup.date) + ' 已由' + esc(c.dup.by) + '登記過。如果是同一張單的另一聯，把照片補進去就好。' +
       '<div class="tools"><button data-merge>補到原本那張</button><button data-force>是不同單，另存</button></div></div>' : '') +
     (c.err ? '<div class="msg bad">' + esc(c.err) + '</div>' : '') +
@@ -393,6 +452,7 @@ function cardEl(c) {
     if (k === 'vendor') { c.auto = false; setVendor(c, c.v.vendor); redraw = true; }
     if (k === 'no') c.dup = null;
     if (k === 'date') c.autoDate = false;
+    if (k === 'month') c.autoMonth = false;
     if (redraw) paint(c);
   });
   $$('img', d).forEach(function (im) { im.onclick = function () { zoom(im.src); }; });
