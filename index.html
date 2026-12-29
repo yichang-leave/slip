@@ -102,7 +102,7 @@ details.pi summary{cursor:pointer}
 <body>
 <header id="head" hidden><b id="ttl">出貨單</b><span id="who"></span><button id="chg">改密碼</button><button id="out">登出</button></header>
 <main id="app"><p class="empty">讀取中…</p></main>
-<footer id="appVer" style="text-align:center;font-size:11px;line-height:1.4;color:var(--muted);opacity:.8;padding:10px 12px">版本 13　更新 2026/12/29</footer>
+<footer id="appVer" style="text-align:center;font-size:11px;line-height:1.4;color:var(--muted);opacity:.8;padding:10px 12px">版本 14　更新 2026/12/29</footer>
 <nav id="nav" hidden></nav>
 <div id="toast" role="status" hidden></div>
 <div id="zoom" hidden><img alt="單據放大"><button>關閉</button></div>
@@ -127,13 +127,23 @@ function ls(k, v) { try { if (v === undefined) return localStorage.getItem(k) ||
 var API_URL = 'https://script.google.com/macros/s/AKfycby_6uNUOMfXiHlLx6rdN0li722Z-tuVptysgFH7n0ZMCXOMQBFExbC0wh2n5nGh4Gwoqw/exec';
 var LEAVE_URL = 'https://script.google.com/macros/s/AKfycbzEtL31F2hzwniVKMemSxTiIogU__bLnMwH3XOoQaMnpm6mJG4Gc7ET4SjyEtJxGkOOwA/exec';
 var IN_GAS = typeof google !== 'undefined' && google.script && google.script.run;
+/* 存檔相關的動作最多等幾秒；手機斷線時 fetch 不會自己放棄，畫面會一直卡住。這幾個動作重送都不會重複存 */
+var WAIT = { upload: 120, save: 60, addPhotos: 60 };
 function send(action, p) {
+  var sec = WAIT[action], ctl = sec && window.AbortController ? new AbortController() : null, job = sendRaw(action, p, ctl);
+  if (!sec) return job;
+  return new Promise(function (ok, no) {
+    var t = setTimeout(function () { no(new Error('等了 ' + sec + ' 秒沒有回應，網路可能不穩')); if (ctl) ctl.abort(); }, sec * 1000);
+    job.then(function (r) { clearTimeout(t); ok(r); }, function (e) { clearTimeout(t); no(e); });
+  });
+}
+function sendRaw(action, p, ctl) {
   if (IN_GAS) return new Promise(function (ok, no) {
     google.script.run.withSuccessHandler(ok).withFailureHandler(no).api(action, token, p);
   });
   /* text/plain 才不會觸發瀏覽器的預檢，Apps Script 不回應預檢 */
   return fetch(API_URL, {
-    method: 'POST', redirect: 'follow', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    method: 'POST', redirect: 'follow', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, signal: ctl ? ctl.signal : undefined,
     body: JSON.stringify({ action: action, token: token, payload: p })
   }).catch(function () { throw new Error('連線失敗，請檢查網路後再試一次'); }).then(function (r) {
     if (!r.ok) throw new Error('伺服器回應錯誤（' + r.status + '）');
@@ -466,12 +476,13 @@ function prepare(c, p) {
     dt.all.forEach(function (s) { if (c.dates.indexOf(s) < 0) c.dates.push(s); });
     if (dt.date && !c.v.date && !c.touched.date) { c.v.date = dt.date; c.autoDate = true; }
     return p.rot ? render(p, im) : null;
-  }).catch(function (e) { p.state = p.blob ? 'unsure' : 'bad'; p.err = e.message; }).then(function () { paint(c); });
+  }).catch(function (e) { p.state = p.blob ? 'unsure' : 'bad'; p.err = e.message; }).then(function () { paint(c); early(p); });
 }
 function render(p, im) {
   return Promise.resolve(im || decode(p.file)).then(function (x) { return toBlob(draw(x, 2200, p.rot)); }).then(function (b) {
     if (p.url) URL.revokeObjectURL(p.url);
-    p.blob = b; p.url = URL.createObjectURL(b); p.id = '';      // 內容變了，要重新上傳
+    discard(p);                                                  // 內容變了，要重新上傳
+    p.blob = b; p.url = URL.createObjectURL(b);
   });
 }
 function setVendor(c, name) {
@@ -516,10 +527,11 @@ function cardEl(c) {
   var d = document.createElement('div'); d.className = 'card'; d.id = 'c' + c.key;
   var wait = c.pics.some(function (p) { return p.state === 'wait' || p.state === 'read'; });
   var unsure = c.pics.some(function (p) { return p.state === 'unsure'; });
+  var off = c.saving ? ' disabled' : '';      // 存檔中不能再動照片
   d.innerHTML = '<div class="pics' + (c.pics.length > 1 ? ' many' : '') + '">' + c.pics.map(function (p, i) {
       return '<div class="pic">' + (p.url ? '<img alt="單據照片" src="' + p.url + '" data-i="' + i + '">' : '<div class="ph">' + (p.state === 'bad' ? esc(p.err) : '讀取照片…') + '</div>') +
-        '<div class="tools">' + (p.url ? '<button data-r="270" data-i="' + i + '" aria-label="向左轉">↺ 左轉</button><button data-r="90" data-i="' + i + '" aria-label="向右轉">↻ 右轉</button>' : '') +
-        (c.pics.length > 1 ? '<button data-x="' + i + '">移除這頁</button>' : '') + '</div></div>'; }).join('') + '</div>' +
+        '<div class="tools">' + (p.url ? '<button data-r="270"' + off + ' data-i="' + i + '" aria-label="向左轉">↺ 左轉</button><button data-r="90"' + off + ' data-i="' + i + '" aria-label="向右轉">↻ 右轉</button>' : '') +
+        (c.pics.length > 1 ? '<button data-x="' + i + '"' + off + '>移除這頁</button>' : '') + '</div></div>'; }).join('') + '</div>' +
     (wait ? '<div class="msg">正在自動轉正、辨認廠商… 可以先填資料</div>' : '') +
     (unsure ? '<div class="msg warn">看不出方向，請確認照片是正的</div>' : '') +
     (c.auto ? '<div class="msg">自動認出廠商：' + esc(c.v.vendor) + '，請看一下對不對</div>' : '') +
@@ -534,8 +546,8 @@ function cardEl(c) {
     (c.dup ? '<div class="msg warn">這個單號 ' + esc(c.dup.date) + ' 已由' + esc(c.dup.by) + '登記過。如果是同一張單的另一聯，把照片補進去就好。' +
       '<div class="tools"><button data-merge>補到原本那張</button><button data-force>是不同單，另存</button></div></div>' : '') +
     (c.err ? '<div class="msg bad">' + esc(c.err) + '</div>' : '') +
-    '<div class="acts more"><button data-page="#cam">＋ 拍下一頁</button><button data-page="#alb">＋ 相簿加頁</button></div>' +
-    '<div class="acts"><button data-del>不要了</button><button class="pri" data-save' + (c.saving ? ' disabled' : '') + '>' + (c.saving ? '存檔中…' : '存檔') + '</button></div>';
+    '<div class="acts more"><button data-page="#cam"' + off + '>＋ 拍下一頁</button><button data-page="#alb"' + off + '>＋ 相簿加頁</button></div>' +
+    '<div class="acts"><button data-del' + off + '>不要了</button><button class="pri" data-save' + off + '>' + (c.saving ? c.prog || '存檔中…' : '存檔') + '</button></div>';
   bind(d, c.v, function (k, redraw) {
     c.touched[k] = true;
     if (k === 'vendor') { c.auto = false; setVendor(c, c.v.vendor); redraw = true; }
@@ -547,9 +559,12 @@ function cardEl(c) {
   $$('img', d).forEach(function (im) { im.onclick = function () { zoom(im.src); }; });
   $$('[data-r]', d).forEach(function (b) { b.onclick = function () {
     var p = c.pics[b.dataset.i]; p.byHand = true; p.rot = (p.rot + +b.dataset.r) % 360; if (p.state === 'unsure') p.state = 'ok';
-    busy(b, function () { return render(p).then(function () { paint(c); }); });
+    p.turning = (p.turning || 0) + 1;
+    busy(b, function () {
+      return render(p).then(function () { p.turning--; paint(c); }, function (e) { p.turning--; throw e; });
+    }).then(function () { setTimeout(function () { early(p); }, 1500); });      // 可能還要再轉一次，等一下再傳
   }; });
-  $$('[data-x]', d).forEach(function (b) { b.onclick = function () { c.pics.splice(+b.dataset.x, 1); paint(c); }; });
+  $$('[data-x]', d).forEach(function (b) { b.onclick = function () { var p = c.pics.splice(+b.dataset.x, 1)[0]; p.gone = true; discard(p); paint(c); }; });
   var on = function (s, f) { var e = $(s, d); if (e) e.onclick = f; };
   on('[data-sug]', function () { c.v.no = c.sug; c.sug = ''; paint(c); });
   $$('[data-date]', d).forEach(function (b) { b.onclick = function () { c.v.date = b.dataset.date; c.touched.date = true; c.autoDate = false; paint(c); }; });
@@ -560,32 +575,60 @@ function cardEl(c) {
   on('[data-merge]', function () { saveCard(c, false, c.dup.id); });
   return d;
 }
-function drop(c) { c.pics.forEach(function (p) { if (p.url) URL.revokeObjectURL(p.url); }); queue.splice(queue.indexOf(c), 1); var e = $('#c' + c.key); if (e) e.remove(); hint(); }
+function drop(c, saved) {
+  c.pics.forEach(function (p) { p.gone = true; if (!saved) discard(p); if (p.url) URL.revokeObjectURL(p.url); });
+  queue.splice(queue.indexOf(c), 1); var e = $('#c' + c.key); if (e) e.remove(); hint();
+}
 
-function upload(pics) {            // 一張一張傳；失敗重按時，已傳好的不會再傳
-  return pics.reduce(function (pr, p) {
-    return pr.then(function () {
-      if (p.id) return;
-      if (!p.blob) throw new Error('有照片打不開，請移除或重拍');
-      var sent = p.blob;
-      return b64(sent).then(function (s) { return call('upload', { data: s }); }).then(function (r) { if (p.blob === sent) p.id = r.id; });
-    });
-  }, Promise.resolve()).then(function () { return pics.map(function (p) { return p.id; }); });
+/* ---------- 上傳 ----------
+   照片一轉正就先在背景傳，填資料的時候順便傳完，按「存檔」才不用等。背景傳失敗不吵人，按存檔時會再傳。 */
+var KEEP = 5 * 3600000, back = Promise.resolve();      // 後端只認 6 小時內傳的，太久沒存就重傳
+function early(p) {
+  back = back.then(function () { if (!p.gone && !p.turning && p.blob && token) return put(p, true); }).catch(function () {});
+}
+function trash(id) { send('discard', { ids: [id] }).catch(function () {}); }
+function discard(p) { if (p.id) trash(p.id); p.id = ''; }
+/* 傳一張。已傳好的不會再傳；背景正在傳的就等它，不另外傳一份 */
+function put(p, quiet) {
+  if (p.id && Date.now() - p.at < KEEP) return Promise.resolve();
+  if (!p.blob) return Promise.reject(new Error('有照片打不開，請移除或重拍'));
+  var sent = p.blob, up = p.up;
+  if (!up || up.blob !== sent) {
+    up = p.up = { blob: sent };
+    up.job = b64(sent).then(function (s) { return (quiet ? send : call)('upload', { data: s }); }).then(function (r) {
+      if (p.up === up) p.up = null;
+      if (p.gone || p.blob !== sent) return trash(r.id);      // 傳到一半不要了，或又轉向
+      p.id = r.id; p.at = Date.now();
+    }, function (e) { if (p.up === up) p.up = null; throw e; });
+  }
+  return up.job.catch(function (e) {
+    if (!quiet && /重新登入/.test(e.message)) return put(p);      // 背景傳時登入過期不跳畫面，按存檔才處理
+    throw e;
+  });
+}
+function upload(pics, step) {      // 一張一張傳
+  return pics.reduce(function (pr, p, i) {
+    return pr.then(function () { if (!p.id) step('上傳第 ' + (i + 1) + '/' + pics.length + ' 張…'); return put(p); });
+  }, Promise.resolve()).then(function () {
+    if (pics.some(function (p) { return !p.id; })) throw new Error('有照片沒傳完');      // 絕不能少一頁就存
+    step('存檔中…');
+    return pics.map(function (p) { return p.id; });
+  });
 }
 function saveCard(c, force, mergeId) {
   if (c.saving) return;
   if (!c.v.vendor) { c.err = '請選廠商'; return paint(c); }
-  if (c.pics.some(function (p) { return p.state === 'wait' || p.state === 'read'; })) return toast('照片還在轉正，請等一下再存');
+  if (c.pics.some(function (p) { return p.state === 'wait' || p.state === 'read' || p.turning; })) return toast('照片還在轉正，請等一下再存');
   if (!mergeId && !c.v.date) { c.err = '請照單據填日期'; return paint(c); }
-  c.saving = true; c.err = ''; paint(c);
-  upload(c.pics).then(function (ids) {
+  c.saving = true; c.err = ''; c.prog = ''; paint(c);
+  upload(c.pics, function (s) { c.prog = s; var b = $('#c' + c.key + ' [data-save]'); if (b) b.textContent = s; }).then(function (ids) {
     if (mergeId) return call('addPhotos', { id: mergeId, photos: ids, hasAmt: c.v.hasAmt });
     return call('save', Object.assign({}, c.v, { type: c.type, uid: c.uid, photos: ids, force: !!force }));
   }).then(function (r) {
     c.saving = false;
     if (r.dup) { c.dup = r.dup; return paint(c); }
     if (c.v.cas && B.cases.indexOf(c.v.cas) < 0) { B.cases.unshift(c.v.cas); fillCases(); }
-    drop(c); toast(mergeId ? '已補到 ' + mergeId : '已存檔 ' + r.doc.id);
+    drop(c, true); toast(mergeId ? '已補到 ' + mergeId : '已存檔 ' + r.doc.id);
     if (c.type === '請款單') recView(r.doc.id);
   }).catch(function (e) {
     c.saving = false; c.err = e.message + '。照片還在，可以再按一次存檔。';
