@@ -95,6 +95,10 @@ h2{font-size:18px;margin:0 0 6px}
 .al a,.hist a{color:var(--accent)}
 details.pi{border-top:1px solid var(--line);padding:9px 0;overflow-wrap:anywhere}
 details.pi summary{cursor:pointer}
+.pt{display:grid;grid-template-columns:minmax(0,1fr) 70px 58px 64px;gap:6px;align-items:start;list-style:none}
+.pt::-webkit-details-marker{display:none}
+.pt small{color:var(--muted);font-size:13px}
+.ph2{font-size:14px;color:var(--muted);margin-top:10px}
 .hist{font-size:15px;padding:4px 0 0 16px;color:var(--muted)}
 .dot{font-style:normal;display:inline-block;min-width:20px;border-radius:99px;background:var(--bad);color:#fff;font-size:13px;line-height:20px;padding:0 6px;margin-left:4px;font-weight:700}
 </style>
@@ -102,7 +106,7 @@ details.pi summary{cursor:pointer}
 <body>
 <header id="head" hidden><b id="ttl">出貨單</b><span id="who"></span><button id="chg">改密碼</button><button id="out">登出</button></header>
 <main id="app"><p class="empty">讀取中…</p></main>
-<footer id="appVer" style="text-align:center;font-size:11px;line-height:1.4;color:var(--muted);opacity:.8;padding:10px 12px">版本 14　更新 2026/12/29</footer>
+<footer id="appVer" style="text-align:center;font-size:11px;line-height:1.4;color:var(--muted);opacity:.8;padding:10px 12px">版本 15　更新 2026/12/29</footer>
 <nav id="nav" hidden></nav>
 <div id="toast" role="status" hidden></div>
 <div id="zoom" hidden><img alt="單據放大"><button>關閉</button></div>
@@ -406,8 +410,8 @@ function pinView() {
 function start() {
   return call('boot', { dev: devName() }).then(function (b) {
     B = b; $('#who').textContent = b.me.name; $('#head').hidden = $('#nav').hidden = false; fillCases();
-    $('#nav').innerHTML = [['shoot', '拍照'], ['find', '查詢']].concat(b.me.admin ? [['bills', '請款對帳'], ['use', '紀錄']] : [])
-      .map(function (t) { return '<button data-t="' + t[0] + '">' + t[1] + (t[0] === 'bills' ? '<i id="pn" class="dot" hidden></i>' : '') + '</button>'; }).join(''); priceLeft(b.priceNew);
+    $('#nav').innerHTML = [['shoot', '拍照'], ['find', '查詢']].concat(b.me.admin ? [['bills', '請款對帳'], ['prices', '單價表'], ['use', '紀錄']] : [])
+      .map(function (t) { return '<button data-t="' + t[0] + '">' + t[1] + (t[0] === 'prices' ? '<i id="pn" class="dot" hidden></i>' : '') + '</button>'; }).join(''); priceLeft(b.priceNew);
     $$('#nav button').forEach(function (x) { x.onclick = function () { go(x.dataset.t); }; });
     go('shoot');
   });
@@ -416,7 +420,7 @@ function fillCases() { $('#cases').innerHTML = byName(B.cases).map(function (c) 
 function go(t) {
   tab = t; $$('#nav button').forEach(function (x) { x.classList.toggle('on', x.dataset.t === t); });
   window.scrollTo(0, 0);
-  ({ shoot: shootView, find: function () { listView('出貨單'); }, bills: function () { listView('請款單'); }, use: function () { useView(''); } })[t]();
+  ({ shoot: shootView, find: function () { listView('出貨單'); }, bills: function () { listView('請款單'); }, prices: priceView, use: function () { useView(''); } })[t]();
 }
 $('#chg').onclick = pinView;
 $('#out').onclick = function () {
@@ -672,13 +676,12 @@ function listView(type) {
   if (!B.me.admin) sts = ['待請款', '已對帳'];
   var how = ls('yc_slip_sort') || 'new', got = null;
   $('#ttl').textContent = type === '請款單' ? '請款對帳' : '查詢出貨單';
-  $('#app').innerHTML = (type === '請款單' ? '<div class="acts" style="margin:0 0 12px"><button id="pv">品項單價、價格變動' + (B.priceNew ? '<i class="dot">' + B.priceNew + '</i>' : '') + '</button></div>' : '') + '<div class="card"><input name="q" type="search" placeholder="搜尋單號、案名、廠商、備註" aria-label="搜尋" value="' + esc(f.q) + '"><div class="two">' +
+  $('#app').innerHTML = '<div class="card"><input name="q" type="search" placeholder="搜尋單號、案名、廠商、備註" aria-label="搜尋" value="' + esc(f.q) + '"><div class="two">' +
     '<label class="f">廠商<select name="vendor"><option value="">全部</option>' + byName(B.vendors, 'name').map(function (v) { return '<option' + (v.name === f.vendor ? ' selected' : '') + '>' + esc(v.name) + '</option>'; }).join('') + '</select></label>' +
     '<label class="f">狀態<select name="status"><option value="">全部</option>' + sts.map(function (s) { return '<option' + (s === f.status ? ' selected' : '') + '>' + s + '</option>'; }).join('') + '</select></label></div>' +
     '<div class="two"><label class="f">月份<input name="month" type="month" value="' + esc(f.month) + '"></label>' +
     (type === '請款單' ? '<label class="f">付款<select name="paid"><option value="">全部</option>' + ['未付款', '已付款'].map(function (s) { return '<option' + (s === f.paid ? ' selected' : '') + '>' + s + '</option>'; }).join('') + '</select></label></div>' : '') +
     '<label class="f">排序<select id="srt">' + SORTS.map(function (s) { return '<option value="' + s[0] + '"' + (s[0] === how ? ' selected' : '') + '>' + s[1] + '</option>'; }).join('') + '</select></label>' + (type === '請款單' ? '' : '</div>') + '</div><div id="rows"></div>';
-  if ($('#pv')) $('#pv').onclick = function () { priceView(); };
   $('#srt').onchange = function () { how = this.value; ls('yc_slip_sort', how); if (got) paint(); };
   var t; $$('[name]').forEach(function (el) { el.oninput = function () { f[el.name] = el.value; clearTimeout(t); t = setTimeout(load, 350); }; });
   function load() {
@@ -834,17 +837,28 @@ function priceBox(box, id) {
     }); };
   }
 }
-/* 價格變動提醒＋所有品項的歷史單價 */
-function priceView(q, vendor) {
-  tab = 'bills'; $('#ttl').textContent = '品項單價'; window.scrollTo(0, 0);
-  $('#app').innerHTML = '<div class="acts" style="margin:0 0 12px"><button id="bk">← 返回</button></div><div class="card"><input id="pq" type="search" placeholder="搜尋品項、規格" aria-label="搜尋" value="' + esc(q || '') + '">' +
-    '<label class="f">廠商<select id="pven"><option value="">全部</option>' + byName(B.vendors, 'name').map(function (v) { return '<option' + (v.name === vendor ? ' selected' : '') + '>' + esc(v.name) + '</option>'; }).join('') + '</select></label></div><div id="prv"></div>';
-  $('#bk').onclick = function () { go('bills'); };
-  var t; $('#pq').oninput = function () { clearTimeout(t); t = setTimeout(load, 350); }; $('#pven').onchange = load;
-  function link(x) { return x.doc ? ' <a href="#" data-doc="' + esc(x.doc) + '"' + (x.bill ? ' data-bill="1"' : '') + '>' + esc(x.no || x.doc) + '</a>' : ''; }
+/* 單價表：價格變動提醒＋依廠商、月份、漲跌查單價。篩選條件記在 PF，看完單據回來還在 */
+var PF = { q: '', vendor: '', month: '', chg: '', sort: 'ven' };
+var PSORT = [['ven', '廠商名稱'], ['hi', '單價：高到低'], ['lo', '單價：低到高'], ['mon', '月份：新到舊'], ['pct', '漲最多的在前']];
+function priceView() {
+  $('#ttl').textContent = '單價表'; window.scrollTo(0, 0);
+  function opts(list, v) { return list.map(function (o) { return '<option value="' + esc(o[0]) + '"' + (o[0] === v ? ' selected' : '') + '>' + esc(o[1]) + '</option>'; }).join(''); }
+  function monName(m) { return m.slice(0, 4) + ' 年 ' + +m.slice(5) + ' 月'; }
+  $('#app').innerHTML = '<div class="card"><input data-k="q" type="search" placeholder="搜尋品項、規格" aria-label="搜尋" value="' + esc(PF.q) + '"><div class="two">' +
+    '<label class="f">廠商<select data-k="vendor">' + opts([['', '全部']].concat(byName(B.vendors, 'name').map(function (v) { return [v.name, v.name]; })), PF.vendor) + '</select></label>' +
+    '<label class="f">月份<select data-k="month" id="pmon">' + opts([['', '全部']].concat(PF.month ? [[PF.month, monName(PF.month)]] : []), PF.month) + '</select></label>' +
+    '<label class="f">漲跌<select data-k="chg">' + opts([['', '全部'], ['any', '有變動'], ['up', '調漲'], ['down', '調降']], PF.chg) + '</select></label>' +
+    '<label class="f">排序<select data-k="sort">' + opts(PSORT, PF.sort) + '</select></label></div></div><div id="prv"></div>';
+  var t, got = null;
+  $$('[data-k]').forEach(function (e) { e.oninput = function () {
+    PF[e.dataset.k] = e.value.trim(); clearTimeout(t);
+    if (e.dataset.k === 'sort') { if (got) paint(got); } else if (e.dataset.k === 'q') t = setTimeout(load, 350); else load();
+  }; });
+  function link(x) { return x.doc ? ' <a href="#" data-doc="' + esc(x.doc) + '">' + esc(x.no || x.doc) + '</a>' : ''; }
   function load() {
-    var me = ++run; $('#prv').innerHTML = '<p class="empty">讀取中…</p>';
-    call('prices', { q: $('#pq').value.trim(), vendor: $('#pven').value }).then(function (r) { if (me === run && $('#prv')) paint(r); })
+    if (!$('#prv')) return;
+    var me = ++run; got = null; $('#prv').innerHTML = '<p class="empty">讀取中…</p>';
+    call('prices', { q: PF.q, vendor: PF.vendor, month: PF.month, chg: PF.chg }).then(function (r) { if (me === run && $('#prv')) paint(got = r); })
       .catch(function (e) { if (me === run && $('#prv')) $('#prv').innerHTML = '<p class="empty">' + esc(e.message) + '</p>'; });
   }
   function alertHtml(a) {
@@ -853,22 +867,36 @@ function priceView(q, vendor) {
       '<div class="old">' + (a.kind === 'same' ? '同一個月也有　' : '之前　') + esc(a.old.date) + '　' + priceNo(a.old.price, a.old.disc) + (a.old.note ? '　<small>' + esc(a.old.note) + '</small>' : '') + '</div>' +
       (a.seen ? '<small>' + esc(a.seen) + ' 看過</small>' : '<button data-seen="' + esc(a.id) + '">知道了</button>') + '</div>';
   }
+  /* 這一列要顯示哪個價格、漲跌：選了月份就看那個月，沒選就看最新價和最近一次變動 */
+  function rowOf(x) {
+    var hs = PF.month ? x.hist.filter(function (h) { return h.date.slice(0, 7) === PF.month; }) : x.hist, now = hs[0];
+    var c = hs.filter(function (h) { return PF.chg === 'up' ? h.pct > 0 : PF.chg === 'down' ? h.pct < 0 : h.pct; })[0];
+    var older = x.hist.some(function (h) { return h.date.slice(0, 7) < now.date.slice(0, 7); });
+    return { x: x, now: now, mon: now.date.slice(0, 7), pct: c ? c.pct : 0,
+             tag: c ? pctTag(c) + '<br>' + (c.same ? '同月兩價' : c.date.slice(0, 7) !== now.date.slice(0, 7) ? esc(c.date.slice(0, 7)) : '原 ' + priceNo(c.was.price)) : older ? '沒變' : '首次' };
+  }
+  function rowHtml(r, ven) {
+    var x = r.x;
+    return '<details class="pi"><summary class="pt"><span>' + (ven ? '<small>' + esc(x.vendor) + '</small><br>' : '') + esc(x.item) + (x.spec ? '<br><small>' + esc(x.spec) + '</small>' : '') + '</span>' +
+      '<span class="num"><b>' + priceNo(r.now.price) + '</b><br><small>' + (x.unit ? '每' + esc(x.unit) : '') + (r.now.disc ? ' 折' + esc(r.now.disc) : '') + '</small></span><span class="num"><small>' + esc(r.mon) + '</small></span><span class="num"><small>' + r.tag + '</small></span></summary>' +
+      x.hist.map(function (y) { return '<div class="hist">' + esc(y.date) + '　' + priceNo(y.price, y.disc) + (y.pct ? '　' + pctTag(y) : '') + link(y) + (y.note ? '　' + esc(y.note) : '') + '</div>'; }).join('') + '</details>';
+  }
   function paint(r) {
     priceLeft(r.left);
-    var fresh = r.alerts.filter(function (a) { return !a.seen; }), old = r.alerts.filter(function (a) { return a.seen; });
-    var items = r.items.slice().sort(function (a, b) { return STROKE(a.vendor, b.vendor) || STROKE(a.item, b.item) || STROKE(a.spec, b.spec); }), last = '';
-    $('#prv').innerHTML = '<div class="card"><h2>單價不一樣' + (fresh.length ? '（' + fresh.length + ' 項還沒看）' : '') + '</h2>' + (fresh.map(alertHtml).join('') || '<p class="empty">目前沒有要留意的</p>') +
-      (old.length ? '<details class="pi"><summary>看過的 ' + old.length + ' 項</summary>' + old.map(alertHtml).join('') + '</details>' : '') + '</div>' +
-      '<div class="card"><h2>所有品項</h2><div class="msg">點開可以看以前每一次的單價</div>' + (items.map(function (x) {
-        var h = x.vendor === last ? '' : '<h2 class="grp">' + esc(x.vendor) + '</h2>'; last = x.vendor;
-        return h + '<details class="pi"><summary>' + esc(x.item) + (x.spec ? '　' + esc(x.spec) : '') + '　<b>' + priceNo(x.hist[0].price, x.hist[0].disc) + '</b>' + (x.unit ? '／' + esc(x.unit) : '') + '</summary>' +
-          x.hist.map(function (y) { return '<div class="hist">' + esc(y.date) + '　' + priceNo(y.price, y.disc) + link(y) + (y.note ? '　' + esc(y.note) : '') + '</div>'; }).join('') + '</details>'; }).join('') || '<p class="empty">還沒有單價資料</p>') +
-      (r.total > r.items.length ? '<p class="empty">共 ' + r.total + ' 項，只列出 ' + r.items.length + ' 項，請用廠商或搜尋縮小範圍</p>' : '') + '</div>';
+    $('#pmon').innerHTML = opts([['', '全部']].concat(r.months.map(function (m) { return [m, monName(m)]; })), PF.month);
+    var fresh = r.alerts.filter(function (a) { return !a.seen; }), old = r.alerts.filter(function (a) { return a.seen; }), s = PF.sort, last = '';
+    var name = function (a, b) { return STROKE(a.x.vendor, b.x.vendor) || STROKE(a.x.item, b.x.item) || STROKE(a.x.spec, b.x.spec); };
+    var rows = r.items.map(rowOf).sort(function (a, b) {
+      return (s === 'hi' ? b.now.price - a.now.price : s === 'lo' ? a.now.price - b.now.price : s === 'mon' ? b.mon.localeCompare(a.mon) : s === 'pct' ? b.pct - a.pct : 0) || name(a, b); });
+    $('#prv').innerHTML = (r.alerts.length ? '<div class="card"><h2>單價有變動' + (fresh.length ? '（' + fresh.length + ' 項還沒看）' : '') + '</h2>' + fresh.map(alertHtml).join('') +
+      (old.length ? '<details class="pi"><summary>看過的 ' + old.length + ' 項</summary>' + old.map(alertHtml).join('') + '</details>' : '') + '</div>' : '') +
+      '<div class="card"><div class="msg">共 ' + r.total + ' 項。點一下品項，可以看每一次的單價和單據</div><div class="pt ph2"><span>品項</span><span class="num">單價</span><span class="num">月份</span><span class="num">漲跌</span></div>' +
+      (rows.map(function (o) {
+        var g = s === 'ven' ? o.x.vendor : s === 'mon' ? monName(o.mon) : '', h = g === last ? '' : '<h2 class="grp">' + esc(g) + '</h2>'; last = g;
+        return h + rowHtml(o, s !== 'ven'); }).join('') || '<p class="empty">沒有符合的單價</p>') +
+      (r.total > r.items.length ? '<p class="empty">只列出 ' + r.items.length + ' 項，請用廠商或月份縮小範圍</p>' : '') + '</div>';
     $$('[data-seen]').forEach(function (b) { b.onclick = function () { busy(b, function () { return call('priceSeen', { ids: [b.dataset.seen] }).then(load); }); }; });
-    $$('[data-doc]').forEach(function (a) { a.onclick = function (e) {
-      e.preventDefault(); var pq = $('#pq').value, pv = $('#pven').value;
-      docView(a.dataset.doc, function () { priceView(pq, pv); });
-    }; });
+    $$('[data-doc]').forEach(function (a) { a.onclick = function (e) { e.preventDefault(); docView(a.dataset.doc, priceView); }; });
   }
   load();
 }
