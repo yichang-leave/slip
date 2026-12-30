@@ -106,7 +106,7 @@ details.pi summary{cursor:pointer}
 <body>
 <header id="head" hidden><b id="ttl">出貨單</b><span id="who"></span><button id="chg">改密碼</button><button id="out">登出</button></header>
 <main id="app"><p class="empty">讀取中…</p></main>
-<footer id="appVer" style="text-align:center;font-size:11px;line-height:1.4;color:var(--muted);opacity:.8;padding:10px 12px">版本 15　更新 2026/12/29</footer>
+<footer id="appVer" style="text-align:center;font-size:11px;line-height:1.4;color:var(--muted);opacity:.8;padding:10px 12px">版本 16　更新 2026/12/30</footer>
 <nav id="nav" hidden></nav>
 <div id="toast" role="status" hidden></div>
 <div id="zoom" hidden><img alt="單據放大"><button>關閉</button></div>
@@ -208,21 +208,26 @@ var WORDS = ['出貨', '貨單', '銷貨', '送貨', '放行', '請款', '對帳
   '名稱', '規格', '單位', '備註', '公司', '有限', '頁次', '簽收', '益昌', '門窗', '玻璃', '尺寸', '顏色', '項次', '品名', '編號', '重量', '宜蘭', '中華路'];
 function getWorker() {
   if (!worker) {
-    worker = new Promise(function (ok, no) {
+    var job = new Promise(function (ok, no) {
       var s = document.createElement('script'); s.src = CDN + 'tesseract.js@5.1.1/dist/tesseract.min.js'; s.onload = ok;
       s.onerror = function () { no(new Error('辨識工具載入失敗')); }; document.head.appendChild(s);
     }).then(function () {
       return Tesseract.createWorker('chi_tra', 1, { workerPath: CDN + 'tesseract.js@5.1.1/dist/worker.min.js', corePath: CDN + 'tesseract.js-core@5.1.1',
         langPath: CDN + '@tesseract.js-data/chi_tra@1.0.0/4.0.0_best_int' });
     }).then(function (w) { return w.setParameters({ tessedit_pageseg_mode: '11', user_defined_dpi: '200' }).then(function () { return w; }); });
-    worker.catch(function () { worker = null; });
+    /* 網路太慢時下載不會自己放棄，90 秒沒好就當失敗，讓人重試 */
+    var mine = worker = new Promise(function (ok, no) {
+      var t = setTimeout(function () { no(new Error('辨識工具下載太久')); }, 90000);
+      job.then(function (w) { clearTimeout(t); ok(w); }, function (e) { clearTimeout(t); no(e instanceof Error ? e : new Error('辨識工具載入失敗')); });
+    });
+    mine.catch(function () { if (worker === mine) worker = null; });
   }
   return worker;
 }
-function clearUp(c, ch) {          // ch：0 紅色通道、1 綠色通道（紅字在紅色通道會消失）
+function clearUp(c, ch, z) {       // ch：0 紅色通道、1 綠色通道（紅字在紅色通道會消失）；z：局部放大幾倍，看周圍的範圍也要跟著放大
   var w = c.width, h = c.height, x = c.getContext('2d'), im = x.getImageData(0, 0, w, h), d = im.data, W = w + 1, S = new Float64Array(W * (h + 1)), i, j, a;
   for (j = 0; j < h; j++) for (a = 0, i = 0; i < w; i++) { a += d[(j * w + i) * 4 + ch]; S[(j + 1) * W + i + 1] = S[j * W + i + 1] + a; }
-  var R = Math.round(Math.max(w, h) / 50);
+  var R = z ? 32 * z : Math.round(Math.max(w, h) / 50);
   for (j = 0; j < h; j++) for (i = 0; i < w; i++) {
     var x0 = Math.max(0, i - R), x1 = Math.min(w, i + R + 1), y0 = Math.max(0, j - R), y1 = Math.min(h, j + R + 1), k = (j * w + i) * 4;
     var m = (S[y1 * W + x1] - S[y0 * W + x1] - S[y1 * W + x0] + S[y0 * W + x0]) / ((x1 - x0) * (y1 - y0));
@@ -231,22 +236,110 @@ function clearUp(c, ch) {          // ch：0 紅色通道、1 綠色通道（紅
   x.putImageData(im, 0, 0);
   return c;
 }
-function findUp(im) {              // → { rot, sure, text }
+function findUp(im) {              // → { rot, sure, text, raw, spots, ch }
   return getWorker().then(function (w) {
-    var tall = im.naturalHeight > im.naturalWidth, best = { rot: 0, n: 0, text: '', raw: '' }, next = 0;
+    var tall = im.naturalHeight > im.naturalWidth, best = { rot: 0, n: 0, text: '', raw: '', spots: {}, ch: 0 }, next = 0;
     var order = tall ? [90, 270, 0, 180] : [0, 180, 90, 270];      // 單據幾乎都是橫的，先試比較可能的方向
     var ch = 0, base = clearUp(draw(im, 1600, 0), ch);
     function step(i) {
       if (i === order.length && !ch && best.n < 2) { ch = 1; base = clearUp(draw(im, 1600, 0), ch); i = 0; }
-      if (i === order.length) return { rot: best.rot, sure: best.n >= 2 && best.n > next, text: best.text, raw: best.raw };
+      if (i === order.length) return { rot: best.rot, sure: best.n >= 2 && best.n > next, text: best.text, raw: best.raw, spots: best.spots, ch: best.ch };
       return w.recognize(draw(base, 1600, order[i])).then(function (r) {
         var t = r.data.text.replace(/\s+/g, ''), n = WORDS.filter(function (k) { return t.indexOf(k) >= 0; }).length;
         if (vendorOf(t)) n += 2;                // 讀得出廠商電話，方向就一定對
-        if (n > best.n) { next = best.n; best = { rot: order[i], n: n, text: t, raw: r.data.text }; } else next = Math.max(next, n);
-        return n >= 3 ? { rot: order[i], sure: true, text: t, raw: r.data.text } : step(i + 1);      // 方向錯時最多讀到 1 個，3 個就確定
+        if (n > best.n) { next = best.n; best = { rot: order[i], n: n, text: t, raw: r.data.text, spots: spotsOf(r.data.lines), ch: ch }; } else next = Math.max(next, n);
+        return n >= 3 ? { rot: order[i], sure: true, text: t, raw: r.data.text, spots: spotsOf(r.data.lines), ch: ch } : step(i + 1);      // 方向錯時最多讀到 1 個，3 個就確定
       });
     }
     return step(0);
+  });
+}
+/* ---------- 單號、日期放大再讀 ----------
+   整張一起讀時，點陣列印的小數字常讀錯（115120284 讀成 151290984），但「單號」「日期」這兩個標題讀得到。
+   所以用標題定位，把右邊那一行放大，只准讀數字，換不同大小讀，最多讀 5 次：
+   日期會自動填，要 3 次一樣；單號只是建議，2 次一樣就給。。 */
+function spotsOf(lines, z) {          // → { no, date }：「號」「期」的右緣和上下緣，座標是長邊 1600 的那張圖
+  var out = {}; z = z || 1;             // z：圖是放大幾倍讀的
+  (lines || []).forEach(function (l) {
+    var t = '', bx = [];
+    l.words.forEach(function (w) { (w.symbols || []).forEach(function (s) { s.text.replace(/\s/g, '').split('').forEach(function (ch) { t += ch; bx.push(s.bbox); }); }); });
+    [['no', /單號/, /(訂|報價|發票|採購)$/], ['date', /日期/, /(列印|印表|製表|製單|訂單|訂購|訂貨|預交|到期|有效|報價)$/]].forEach(function (k) {
+      var m = k[1].exec(t); if (!m || out[k[0]] || k[2].test(t.slice(0, m.index))) return;
+      var a = bx[m.index], b = bx[m.index + 1], y0 = Math.min(a.y0, b.y0), y1 = Math.max(a.y1, b.y1), L = l.bbox;
+      if (L.y1 - L.y0 >= 8 * z && L.y1 - L.y0 < y1 - y0) { y0 = L.y0; y1 = L.y1; }      // 單一個字的框有時會偏高，整行的比較準
+      if (y1 - y0 >= 8 * z && y1 - y0 <= 90 * z) out[k[0]] = { x: b.x1, y0: y0, y1: y1 };
+    });
+  });
+  return out;
+}
+function cut(im, up, f, blur) {     // 切出轉正後的一塊；f(W, H) 給 [左, 上, 寬, 高, 放大倍數]，座標是長邊 1600 的那張圖
+  var iw = im.naturalWidth || im.width, ih = im.naturalHeight || im.height, k = Math.min(1, 1600 / Math.max(iw, ih)), side = up.rot % 180 !== 0;
+  var w = iw * k, h = ih * k, W = side ? h : w, HH = side ? w : h, b = f(W, HH), z = b[4];
+  var c = document.createElement('canvas'); c.width = Math.max(1, Math.round(b[2] * z)); c.height = Math.max(1, Math.round(b[3] * z));
+  var g = c.getContext('2d', { willReadFrequently: true }); g.imageSmoothingQuality = 'high';
+  g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
+  if (blur) g.filter = 'blur(' + blur + 'px)';      // 舊手機不支援就當作沒有
+  g.scale(z, z); g.translate(-b[0], -b[1]); g.translate(W / 2, HH / 2); g.rotate(up.rot * Math.PI / 180); g.drawImage(im, -w / 2, -h / 2, w, h);
+  return c;
+}
+function strip(im, up, s, dy, H, blur) {      // 切出標題右邊那一行，字高約 H
+  var t = s.y1 - s.y0, x0 = s.x + t * 0.1;
+  var c = cut(im, up, function (W) { return [x0, s.y0 + (dy - 0.35) * t, Math.min(t * 11.5, W - x0), t * 1.8, H / t]; }, blur), g = c.getContext('2d');
+  var d = g.getImageData(0, 0, c.width, c.height), a = d.data, v = [], i, j, dark;
+  for (i = up.ch; i < a.length; i += 4) v.push(a[i]);
+  /* 單據外面的深色桌面會把對比拉壞、字變淡：大半是黑的直欄先塗成紙的亮度 */
+  var mid = v.slice().sort(function (m, n) { return m - n; })[Math.floor(v.length * 0.6)];
+  for (i = 0; i < c.width; i++) {
+    for (dark = 0, j = 0; j < c.height; j++) if (v[j * c.width + i] < mid * 0.45) dark++;
+    if (dark > c.height * 0.7) for (j = 0; j < c.height; j++) v[j * c.width + i] = mid;
+  }
+  var q = v.slice().sort(function (m, n) { return m - n; }), lo = q[Math.floor(q.length * 0.02)], hi = q[Math.floor(q.length * 0.6)];
+  for (i = 0; i < v.length; i++) a[i * 4] = a[i * 4 + 1] = a[i * 4 + 2] = (v[i] - lo) / (hi - lo || 1) * 255;
+  g.putImageData(d, 0, 0);
+  return c;
+}
+function readSpots(im, up, ven) {  // → { no, date, maybe }；沒把握的是空白
+  var out = { no: '', date: '', maybe: [] }, S = up.spots || {}, letters = ven && !/A-Z/.test(ven.no) ? String(ven.no).replace(/\{[^}]*\}|\\d/g, '').replace(/[^A-Z\-]/g, '') : '';
+  return getWorker().then(function (w) {
+    /* 整張讀時一個標題都沒讀到：把上半部的右邊、左邊各放大找一次 */
+    function hunt() {
+      if (S.no || S.date) return Promise.resolve();
+      return [0.5, 0].reduce(function (pr, side) {
+        return pr.then(function () {
+          if (S.no || S.date) return;
+          var x0, z = 2;
+          var c = cut(im, up, function (W, H) { x0 = W * side; return [x0, 0, W * 0.5, H * 0.45, z]; }, 0);
+          return w.recognize(clearUp(c, up.ch, z)).then(function (r) {
+            var f = spotsOf(r.data.lines, z);
+            ['no', 'date'].forEach(function (k) { if (f[k]) S[k] = { x: f[k].x / z + x0, y0: f[k].y0 / z, y1: f[k].y1 / z }; });
+          });
+        });
+      }, Promise.resolve());
+    }
+    function look(s, dy, chars, judge) {
+      var got = [];
+      return w.setParameters({ tessedit_pageseg_mode: '7', tessedit_char_whitelist: chars }).then(function () {
+        return [[40, 1], [40, 0], [28, 1], [34, 1], [48, 0]].reduce(function (pr, v) {
+          return pr.then(function () {
+            if (most(got, 3) || dy && got.length > 1 && !got.some(String)) return;      // 有三次一樣就不用再讀；找上下行時連兩次空白就放棄
+            return w.recognize(strip(im, up, s, dy, v[0], v[1])).then(function (r) { got.push(judge(r.data.text)); });
+          });
+        }, Promise.resolve());
+      }).then(function () { return got; });
+    }
+    /* 標題讀不到或那一行沒把握時，用另一個標題的上一行、下一行找 */
+    function find(mine, other, chars, judge, need, keep) {
+      var tries = (mine ? [[mine, 0]] : []).concat(other ? [[other, 1.1], [other, 1.4], [other, -1.1], [other, -1.4]] : []);
+      return tries.reduce(function (pr, x) {
+        return pr.then(function (v) { return v || look(x[0], x[1], chars, judge).then(function (g) { if (keep && x[0] === mine) keep(g); return most(g, need); }); });
+      }, Promise.resolve(''));
+    }
+    function reset() { return w.setParameters({ tessedit_pageseg_mode: '11', tessedit_char_whitelist: '' }); }
+    return hunt().then(function () { return find(S.date, S.no, '0123456789年月日/.', function (t) { return readDates('日期:' + t, B.today).date; }, 3, function (g) { out.maybe = g.filter(String); }); }).then(function (d) {
+      out.date = d;
+      if (!ven || !ven.no) return '';
+      return find(S.no, S.date, '0123456789年月日/' + letters, function (t) { var g = guess('單號:' + t, d, ven); return g.raw ? '' : g.no; }, 2);
+    }).then(function (n) { out.no = n; return reset(); }, function (e) { return reset().then(function () { throw e; }); }).then(function () { return out; });
   });
 }
 function flat(s) { return String(s).toUpperCase().replace(/[\s\-.,:：()（）]/g, ''); }
@@ -258,10 +351,20 @@ function vendorOf(text) {
   });
   return top;
 }
+/* 讀了幾次，回傳出現最多的那個；不到 n 次、或有兩個一樣多就空白 */
+function most(a, n) {
+  var top = '', k = 0, tie = false;
+  a.forEach(function (x, i) {
+    if (!x || a.indexOf(x) !== i) return;
+    var c = a.filter(function (y) { return y === x; }).length;
+    if (c > k) { top = x; k = c; tie = false; } else if (c === k) tie = true;
+  });
+  return k >= n && !tie ? top : '';
+}
 /* 認廠商、讀單號。單號只當建議，因為偶爾會讀錯一碼。
    單號裡有年月的，會檢查是不是最近一年內；不合理就用單據日期校正，raw 是原本讀到的。 */
-function guess(text, date) {
-  var top = vendorOf(text), out = { vendor: top, no: '', raw: '' }, U = text.toUpperCase().replace(/[^\S\n]/g, ''), best = -1, m, re, kind;
+function guess(text, date, ven) {
+  var top = ven || vendorOf(text), out = { vendor: top, no: '', raw: '' }, U = text.toUpperCase().replace(/[^\S\n]/g, ''), best = -1, m, re, kind;
   if (!top || !top.no) return out;
   var KIND = { '{民國年月日}': ['(1\\d{6})', 3, 1], '{民國年月}': ['(1\\d{4})', 3, 0], '{西元年月日}': ['(20\\d{6})', 4, 1] };
   try {
@@ -316,6 +419,9 @@ function readDates(raw, today, bill) {
     while ((m = re.exec(t))) add(m[2], m[3] || m[4], m[5], t.slice(0, m.index + m[1].length));
     re = /(^|[^\d])(\d\d)\.(\d\d)\.(20\d\d)(?!\d)/g;
     while ((m = re.exec(t))) add(m[4], m[3], m[2], t.slice(0, m.index + m[1].length));
+    /* 「日期」後面的年、月讀成別的字（115牟12有28），中間隔 1～2 個字就算 */
+    re = /日期[:：\s]*(20\d\d|0?1\d\d)[^\d\n]{1,2}(\d{1,2})[^\d\n]{1,2}(\d{1,2})(?!\d)/g;
+    while ((m = re.exec(t))) add(m[1], m[2], m[3], t.slice(0, m.index) + '日期');
     re = /日期[:：\s]*(20\d\d|0?1\d\d)(\d\d)(\d\d)(?!\d)/g;
     while ((m = re.exec(t))) add(m[1], m[2], m[3], t.slice(0, m.index) + '日期');
   });
@@ -465,13 +571,26 @@ function addFiles(files, card) {
 }
 /* 一次只處理一張，免得手機記憶體不夠 */
 function prepare(c, p) {
-  var im;
+  var im, up, ven;
+  p.ocrErr = '';
   return decode(p.file).then(function (x) { im = x; return render(p, im); }).then(function () {
-    p.state = 'read'; paint(c); return findUp(im);
-  }).then(function (r) {
+    p.state = 'read'; paint(c);
+    return findUp(im).then(function (r) {
+      up = r; ven = vendorOf(r.raw || r.text) || B.vendors.filter(function (v) { return v.name === c.v.vendor; })[0];
+      return c.type === '請款單' ? null : readSpots(im, r, ven).catch(function () { return null; });      // 放大讀失敗，就用整張讀到的
+    }).catch(function (e) { up = null; p.ocrErr = (e && e.message) || '辨識工具出錯'; });
+  }).then(function (near) {
+    var r = up;
+    if (!r) { p.state = p.byHand ? 'ok' : 'unsure'; return null; }
     if (!p.byHand) p.rot = r.rot;
     p.state = r.sure || p.byHand ? 'ok' : 'unsure';
-    var bill = c.type === '請款單', dt = readDates(r.raw || '', B.today, bill), g = guess(r.raw || r.text, dt.date || c.v.date);
+    var bill = c.type === '請款單', dt = readDates(r.raw || '', B.today, bill);
+    if (near) {
+      if (near.date) dt.date = near.date;
+      dt.all = (near.date ? [near.date] : []).concat(near.maybe, dt.all).filter(function (s, i, a) { return a.indexOf(s) === i; });
+    }
+    var g = guess(r.raw || r.text, dt.date || c.v.date);
+    if (near && near.no) { g.no = near.no; g.raw = ''; }
     if (!bill && /請款單|對帳單|對帳明|對帳簡表|應收帳款|帳單明細|未收明細/.test(r.text)) { c.looksBill = true; if (!c.touched.hasAmt) c.v.hasAmt = true; }
     if (g.vendor && !c.v.vendor && !c.touched.vendor) { setVendor(c, g.vendor.name); c.auto = true; }
     if (g.no && !c.v.no && !bill && !c.sug) { c.sug = g.no; c.sugRaw = g.raw; }     // 請款單上的是各張出貨單的單號，不是它自己的
@@ -530,19 +649,20 @@ function bind(root, v, on) {
 function cardEl(c) {
   var d = document.createElement('div'); d.className = 'card'; d.id = 'c' + c.key;
   var wait = c.pics.some(function (p) { return p.state === 'wait' || p.state === 'read'; });
-  var unsure = c.pics.some(function (p) { return p.state === 'unsure'; });
+  var unsure = c.pics.some(function (p) { return p.state === 'unsure' && !p.ocrErr; }), broke = !wait && c.pics.filter(function (p) { return p.ocrErr; })[0];
   var off = c.saving ? ' disabled' : '';      // 存檔中不能再動照片
   d.innerHTML = '<div class="pics' + (c.pics.length > 1 ? ' many' : '') + '">' + c.pics.map(function (p, i) {
       return '<div class="pic">' + (p.url ? '<img alt="單據照片" src="' + p.url + '" data-i="' + i + '">' : '<div class="ph">' + (p.state === 'bad' ? esc(p.err) : '讀取照片…') + '</div>') +
         '<div class="tools">' + (p.url ? '<button data-r="270"' + off + ' data-i="' + i + '" aria-label="向左轉">↺ 左轉</button><button data-r="90"' + off + ' data-i="' + i + '" aria-label="向右轉">↻ 右轉</button>' : '') +
         (c.pics.length > 1 ? '<button data-x="' + i + '"' + off + '>移除這頁</button>' : '') + '</div></div>'; }).join('') + '</div>' +
     (wait ? '<div class="msg">正在自動轉正、辨認廠商… 可以先填資料</div>' : '') +
+    (broke ? '<div class="msg bad">辨識沒有成功（' + esc(broke.ocrErr) + '），所以方向、廠商、單號、日期都沒讀。請確認網路後重試，或自己轉正、照單據填。<div class="tools"><button data-ocr' + off + '>重試辨識</button></div></div>' : '') +
     (unsure ? '<div class="msg warn">看不出方向，請確認照片是正的</div>' : '') +
     (c.auto ? '<div class="msg">自動認出廠商：' + esc(c.v.vendor) + '，請看一下對不對</div>' : '') +
     (c.looksBill ? '<div class="msg warn">這張看起來是請款單或對帳單，已標記「有金額」。' + (B.me.admin ? '要用來對帳的話，請按「不要了」，在最上面切到「請款單」再拍。' : '') + '</div>' : '') +
     (c.autoMonth && !wait ? '<div class="msg">從單據讀到帳款月份：' + esc(c.v.month) + '，請看一下對不對</div>' : '') +
     (wait ? '' : c.autoDate ? '<div class="msg">從單據讀到日期：' + esc(c.v.date) + '，請看一下對不對</div>' :
-      !c.v.date ? '<div class="msg warn">' + (c.dates.length ? '單據日期不確定是哪一個，請選或自己填' : '沒讀到單據日期，請照單據填') + '</div>' : '') +
+      !c.v.date && !broke ? '<div class="msg warn">' + (c.dates.length ? '單據日期不確定是哪一個，請選或自己填' : '沒讀到單據日期，請照單據填') + '</div>' : '') +
     (!wait && (c.autoDate || !c.v.date) ? '<div class="tools">' + c.dates.slice(0, 4).concat(c.type === '請款單' && c.dates.indexOf(B.today) < 0 ? [B.today] : []).filter(function (s) { return s !== c.v.date; }).map(function (s) {
       return '<button data-date="' + s + '">改用 ' + s + '</button>'; }).join('') + '</div>' : '') +
     fields(c.v, c.type) +
@@ -572,6 +692,10 @@ function cardEl(c) {
   var on = function (s, f) { var e = $(s, d); if (e) e.onclick = f; };
   on('[data-sug]', function () { c.v.no = c.sug; c.sug = ''; paint(c); });
   $$('[data-date]', d).forEach(function (b) { b.onclick = function () { c.v.date = b.dataset.date; c.touched.date = true; c.autoDate = false; paint(c); }; });
+  on('[data-ocr]', function () {
+    c.pics.forEach(function (p) { if (!p.ocrErr) return; p.ocrErr = ''; p.state = 'wait'; line = line.then(function () { return p.gone ? null : prepare(c, p); }); });
+    paint(c);
+  });
   on('[data-del]', function () { if (confirm('這張不存了？')) drop(c); });
   $$('[data-page]', d).forEach(function (b) { b.onclick = function () { pick(b.dataset.page, c); }; });
   on('[data-save]', function () { saveCard(c); });
