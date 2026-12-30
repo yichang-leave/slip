@@ -106,7 +106,7 @@ details.pi summary{cursor:pointer}
 <body>
 <header id="head" hidden><b id="ttl">出貨單</b><span id="who"></span><button id="chg">改密碼</button><button id="out">登出</button></header>
 <main id="app"><p class="empty">讀取中…</p></main>
-<footer id="appVer" style="text-align:center;font-size:11px;line-height:1.4;color:var(--muted);opacity:.8;padding:10px 12px">版本 16　更新 2026/12/30</footer>
+<footer id="appVer" style="text-align:center;font-size:11px;line-height:1.4;color:var(--muted);opacity:.8;padding:10px 12px">版本 17　更新 2026/12/30</footer>
 <nav id="nav" hidden></nav>
 <div id="toast" role="status" hidden></div>
 <div id="zoom" hidden><img alt="單據放大"><button>關閉</button></div>
@@ -163,10 +163,33 @@ function devName() {
   return (/iPhone/.test(u) ? 'iPhone' : /iPad/.test(u) ? 'iPad' : /Android/.test(u) ? 'Android' : /Windows/.test(u) ? 'Windows' : /Mac OS X/.test(u) ? 'Mac' : '其他') + '・' +
     (/Line\//.test(u) ? 'LINE' : /EdgA?\/|EdgiOS/.test(u) ? 'Edge' : /CriOS|Chrome\//.test(u) ? 'Chrome' : /FxiOS|Firefox/.test(u) ? 'Firefox' : /Safari\//.test(u) ? 'Safari' : '瀏覽器');
 }
+/* 看過的東西先記在記憶體（關掉網頁就沒了，金額不會留在手機），先顯示、背景再跟後端核對。
+   LC＝清單、PC＝單價表、PH＝照片；EP 每存一次就加 1，存檔前發出去的查詢回來時就不採用 */
+var LC = {}, PC = {}, PH = {}, EP = 0, BOOT = 'yc_slip_boot';
+var CHANGES = { save: 1, addPhotos: 1, update: 1, 'void': 1, pay: 1, reconcile: 1, replacePhoto: 1, priceSave: 1, priceSeen: 1 };
+function forget() { LC = {}; PC = {}; PH = {}; EP++; ls(BOOT, null); }
+function changed(action, r) {
+  EP++; PC = {};
+  if (action === 'priceSave' || action === 'priceSeen') return;
+  if (action === 'save' || action === 'reconcile' || action === 'void' || !r || !r.id) { LC = {}; return; }
+  Object.keys(LC).forEach(function (k) { LC[k].rows = LC[k].rows.map(function (d) { return d.id === r.id ? r : d; }); });
+}
+function seenDoc(id) {
+  for (var k in LC) { var d = LC[k].rows.filter(function (x) { return x.id === id; })[0]; if (d) return d; }
+  return null;
+}
+function photo(id, fid) {
+  if (!PH[fid]) {
+    var ks = Object.keys(PH); if (ks.length >= 12) delete PH[ks[0]];      // 最多記 12 張，免得手機記憶體不夠
+    PH[fid] = call('photo', { id: id, fid: fid }).then(function (r) { return 'data:image/jpeg;base64,' + r.data; });
+    PH[fid].catch(function () { delete PH[fid]; });
+  }
+  return PH[fid];
+}
 function call(action, p) {
-  return send(action, p || {}).catch(function (e) {
+  return send(action, p || {}).then(function (r) { if (CHANGES[action]) changed(action, r); return r; }).catch(function (e) {
     var m = String((e && e.message) || e).replace(/^(Error|錯誤)[:：]\s*/, '');
-    if (m.indexOf('請重新登入') >= 0 && action !== 'login') { ls(KEY, null); token = ''; login(); }
+    if (m.indexOf('請重新登入') >= 0 && action !== 'login') { forget(); ls(KEY, null); token = ''; login(); }
     throw new Error(m);
   });
 }
@@ -491,7 +514,7 @@ function login() {
     busy($('button', f), function () {
       var name = sel.value;
       return call('login', { name: name, pin: f.elements.pin.value, dev: devName() }).then(function (r) {
-        token = r.token; ls(KEY, token); ls(NAME, name.trim()); return start();
+        forget(); token = r.token; ls(KEY, token); ls(NAME, name.trim()); return start();
       }, function (e) { f.elements.pin.value = ''; lockSet(name, e.message); throw e; });
     });
   };
@@ -513,14 +536,22 @@ function pinView() {
     });
   };
 }
+/* 上次的廠商、案名先拿來用，馬上就能拍照；背景再換成最新的。能不能登入、看不看得到金額，仍由後端每次核對 */
 function start() {
+  var old = null; try { old = JSON.parse(ls(BOOT) || 'null'); } catch (e) {}
+  if (old && old.me && old.vendors) { old.today = new Date(Date.now() + 288e5).toISOString().slice(0, 10); try { ready(old); } catch (e) { old = null; } } else old = null;
   return call('boot', { dev: devName() }).then(function (b) {
+    ls(BOOT, JSON.stringify(b));
+    if (!old || old.me.name !== b.me.name || old.me.admin !== b.me.admin) return ready(b);
+    B = b; fillCases(); priceLeft(b.priceNew);
+  }).catch(function (e) { if (!old || !token) throw e; toast(e.message); });
+  function ready(b) {
     B = b; $('#who').textContent = b.me.name; $('#head').hidden = $('#nav').hidden = false; fillCases();
     $('#nav').innerHTML = [['shoot', '拍照'], ['find', '查詢']].concat(b.me.admin ? [['bills', '請款對帳'], ['prices', '單價表'], ['use', '紀錄']] : [])
       .map(function (t) { return '<button data-t="' + t[0] + '">' + t[1] + (t[0] === 'prices' ? '<i id="pn" class="dot" hidden></i>' : '') + '</button>'; }).join(''); priceLeft(b.priceNew);
     $$('#nav button').forEach(function (x) { x.onclick = function () { go(x.dataset.t); }; });
     go('shoot');
-  });
+  }
 }
 function fillCases() { $('#cases').innerHTML = byName(B.cases).map(function (c) { return '<option value="' + esc(c) + '">'; }).join(''); }
 function go(t) {
@@ -531,7 +562,7 @@ function go(t) {
 $('#chg').onclick = pinView;
 $('#out').onclick = function () {
   if (queue.length && !confirm('還有 ' + queue.length + ' 張沒存檔，登出會不見。要登出嗎？')) return;
-  call('logout', { dev: devName() }).catch(function () {}); queue = []; ls(KEY, null); token = ''; login();
+  call('logout', { dev: devName() }).catch(function () {}); queue = []; forget(); ls(KEY, null); token = ''; login();
 };
 window.addEventListener('beforeunload', function (e) { if (queue.length) { e.preventDefault(); e.returnValue = ''; } });
 
@@ -808,12 +839,27 @@ function listView(type) {
     '<label class="f">排序<select id="srt">' + SORTS.map(function (s) { return '<option value="' + s[0] + '"' + (s[0] === how ? ' selected' : '') + '>' + s[1] + '</option>'; }).join('') + '</select></label>' + (type === '請款單' ? '' : '</div>') + '</div><div id="rows"></div>';
   $('#srt').onchange = function () { how = this.value; ls('yc_slip_sort', how); if (got) paint(); };
   var t; $$('[name]').forEach(function (el) { el.oninput = function () { f[el.name] = el.value; clearTimeout(t); t = setTimeout(load, 350); }; });
+  /* 完整清單已經看過、而且沒有超過 200 張，就直接在手機上篩 */
+  function local() {
+    var all = LC[keyOf({})], q = f.q.trim().toLowerCase();
+    if (!all || all.total > all.rows.length || f.status === '作廢') return null;
+    var rows = all.rows.filter(function (d) {
+      return (!f.status || d.status === f.status) && (!f.vendor || d.vendor === f.vendor) && (!f.paid || d.paid === f.paid) && (!f.month || d.date.slice(0, 7) === f.month) &&
+        (!q || [d.id, d.vendor, d.no, d.cas, d.note, d.by].join(' ').toLowerCase().indexOf(q) >= 0);
+    });
+    return { total: rows.length, rows: rows };
+  }
+  function keyOf(x) { return [type, (x.q || '').trim(), x.vendor || '', x.month || '', x.status || '', x.paid || ''].join('|'); }
   function load() {
-    var me = ++run; got = null; $('#rows').innerHTML = '<p class="empty">讀取中…</p>';
+    var me = ++run, k = keyOf(f), ep = EP;
+    got = LC[k] || local();
+    if (got) paint(); else $('#rows').innerHTML = '<p class="empty">讀取中…</p>';
     call('list', Object.assign({ type: type }, f)).then(function (r) {
+      if (ep === EP) LC[k] = r;
       if (me !== run || !$('#rows')) return;
-      got = r; paint();
-    }).catch(function (e) { if (me === run && $('#rows')) $('#rows').innerHTML = '<p class="empty">' + esc(e.message) + '</p>'; });
+      var same = got && JSON.stringify(got) === JSON.stringify(r);
+      got = r; if (!same) paint();
+    }).catch(function (e) { if (me !== run || !$('#rows')) return; if (got) toast(e.message); else $('#rows').innerHTML = '<p class="empty">' + esc(e.message) + '</p>'; });
   }
   function paint() {
     var r = got;
@@ -828,11 +874,12 @@ function listView(type) {
 function photosBox(box, d, done) {
   if (d.hasAmt && !B.me.admin) { box.innerHTML = '<div class="msg">這張單據有金額，照片只有管理者看得到。</div>'; return; }
   box.innerHTML = '<div class="pics' + (d.photos.length > 1 ? ' many' : '') + '">' + d.photos.map(function (f, i) { return '<div class="pic" data-i="' + i + '"><div class="ph">讀取照片…</div></div>'; }).join('') + '</div>';
-  d.photos.reduce(function (pr, fid, i) {
-    return pr.then(function () {
-      var el = $('[data-i="' + i + '"]', box); if (!document.body.contains(el)) return;
-      return call('photo', { id: d.id, fid: fid }).then(function (r) {
-        el.innerHTML = '<img alt="單據照片" src="data:image/jpeg;base64,' + r.data + '">' + (d.canEdit ? '<div class="tools"><button data-r="270">↺ 左轉</button><button data-r="90">↻ 右轉</button></div>' : '');
+  var wait = d.photos.map(function (fid, i) { return i; });
+  function next() {                                   // 同時抓 3 張，一張好了再抓下一張
+      if (!wait.length) return;
+      var i = wait.shift(), fid = d.photos[i], el = $('[data-i="' + i + '"]', box); if (!document.body.contains(el)) return;
+      return photo(d.id, fid).then(function (src) {
+        el.innerHTML = '<img alt="單據照片" src="' + src + '">' + (d.canEdit ? '<div class="tools"><button data-r="270">↺ 左轉</button><button data-r="90">↻ 右轉</button></div>' : '');
         $('img', el).onclick = function () { zoom(this.src); };
         $$('button', el).forEach(function (b) { b.onclick = function () {
           busy(b, function () {
@@ -840,14 +887,22 @@ function photosBox(box, d, done) {
               .then(function (u) { return call('replacePhoto', { id: d.id, fid: fid, photo: u.id }); }).then(function (n) { toast('已轉正並存檔'); done(n); });
           });
         }; });
-      }).catch(function (e) { el.innerHTML = '<div class="ph">' + esc(e.message) + '</div>'; });
-    });
-  }, Promise.resolve());
+      }).catch(function (e) { el.innerHTML = '<div class="ph">' + esc(e.message) + '</div>'; }).then(next);
+  }
+  next(); next(); next();
 }
 function docView(id, back) {
   back = back || function () { go(tab); };
+  /* 清單上看過的先顯示，再跟後端核對；不一樣就換成最新的。要存檔會等核對完，不會拿舊資料蓋掉別人改的 */
+  var old = seenDoc(id), ep = EP;
   $('#app').innerHTML = '<p class="empty">讀取中…</p>'; window.scrollTo(0, 0);
-  call('get', { id: id }).then(show).catch(function (e) { toast(e.message); back(); });
+  if (old) show(old);
+  var mark = $('#app').firstElementChild, here = function () { return ep === EP && document.body.contains(mark); };
+  var checked = call('get', { id: id }).then(function (d) {
+    if (!here() || (old && JSON.stringify(old) === JSON.stringify(d))) return;
+    show(d); if (old) toast('這張單剛有更新，已換成最新內容');
+  }).catch(function (e) { if (here()) { toast(e.message); back(); } });
+  function sure(b, fn) { return checked.then(function () { if (!document.body.contains(b)) throw new Error('這張單剛有更新，請看過再按一次'); return fn(); }); }
   function show(d) {
     var v = { vendor: d.vendor, no: d.no, date: d.date, cas: d.cas, note: d.note, hasAmt: d.hasAmt, amount: d.amount || '', tax: d.tax || '', month: d.month || '' };
     if (d.paid) v.paid = d.paid;
@@ -860,8 +915,8 @@ function docView(id, back) {
     $('#bk').onclick = back;
     photosBox($('#ph'), d, show);
     bind($('#fs'), v, function (k, redraw) { if (redraw) { var s = $('#fs [name=vendor]'); s.insertAdjacentHTML('afterbegin', '<option selected>' + esc(v.vendor) + '</option>'); } });
-    if ($('#sv')) $('#sv').onclick = function () { busy(this, function () { return call('update', Object.assign({ id: d.id }, v)).then(function (n) { toast('已儲存'); show(n); }); }); };
-    if ($('#vo')) $('#vo').onclick = function () { if (confirm('作廢 ' + d.id + '？之後可以還原。')) busy(this, function () { return call('void', { id: d.id }).then(function () { toast('已作廢'); back(); }); }); };
+    if ($('#sv')) $('#sv').onclick = function () { var b = this; busy(b, function () { return sure(b, function () { return call('update', Object.assign({ id: d.id }, v)); }).then(function (n) { toast('已儲存'); show(n); }); }); };
+    if ($('#vo')) $('#vo').onclick = function () { var b = this; if (confirm('作廢 ' + d.id + '？之後可以還原。')) busy(b, function () { return sure(b, function () { return call('void', { id: d.id }); }).then(function () { toast('已作廢'); back(); }); }); };
     if ($('#un')) $('#un').onclick = function () { busy(this, function () { return call('void', { id: d.id, undo: true }).then(function (n) { toast('已還原'); show(n); }); }); };
   }
 }
@@ -981,9 +1036,15 @@ function priceView() {
   function link(x) { return x.doc ? ' <a href="#" data-doc="' + esc(x.doc) + '">' + esc(x.no || x.doc) + '</a>' : ''; }
   function load() {
     if (!$('#prv')) return;
-    var me = ++run; got = null; $('#prv').innerHTML = '<p class="empty">讀取中…</p>';
-    call('prices', { q: PF.q, vendor: PF.vendor, month: PF.month, chg: PF.chg }).then(function (r) { if (me === run && $('#prv')) paint(got = r); })
-      .catch(function (e) { if (me === run && $('#prv')) $('#prv').innerHTML = '<p class="empty">' + esc(e.message) + '</p>'; });
+    var me = ++run, k = [PF.q, PF.vendor, PF.month, PF.chg].join('|'), ep = EP;
+    got = PC[k] || null;
+    if (got) paint(got); else $('#prv').innerHTML = '<p class="empty">讀取中…</p>';
+    call('prices', { q: PF.q, vendor: PF.vendor, month: PF.month, chg: PF.chg }).then(function (r) {
+      if (ep === EP) PC[k] = r;
+      if (me !== run || !$('#prv')) return;
+      var same = got && JSON.stringify(got) === JSON.stringify(r);
+      got = r; if (!same) paint(r);
+    }).catch(function (e) { if (me !== run || !$('#prv')) return; if (got) toast(e.message); else $('#prv').innerHTML = '<p class="empty">' + esc(e.message) + '</p>'; });
   }
   function alertHtml(a) {
     return '<div class="al"><b>' + esc(a.vendor) + '　' + esc(a.item) + '</b>　' + pctTag(a) + '<div>' + esc(a.spec) + (a.unit ? '　每' + esc(a.unit) : '') + '</div>' +
